@@ -9,7 +9,7 @@
 // temperature and load, ANE load, memory and its bandwidth, and network. Settings can ramp the fans up
 // before the chip throttles.
 //
-// Build: swiftc -O itherm.swift -o build/itherm    (or ./bundle.sh for build/iTherm.app)
+// Build: swiftc -O itherm.swift hub.swift record.swift player.swift -o build/itherm    (or ./bundle.sh for build/iTherm.app)
 // Keys:  ⌘T new tab   ⌘W close tab   ⌘1-9 / ⌘⇧[ ⌘⇧] switch tabs   ⌘C copy   ⌘V paste   ⌘A select all
 //        ⌘D split beside   ⌘⇧D split below   ⌃⌘S show/hide machines   ⌘, settings   ⌘Q quit
 // Mouse: drag to select (double-click: word, triple-click: line), wheel scrolls back, click a pane to focus
@@ -23,8 +23,17 @@
 //        splits open on the selected one. Its + connects: a new user@host:port (saved unless unticked), a saved or recent
 //        connection, or a host from ~/.ssh/config. Dots: a ring while printing, green finished out of
 //        sight, yellow rang the bell (or sent a notification) out of sight. Quitting saves the windows, tabs and folders.
+// Web:   right-click a tab, Share on Web…, to watch and type in it from a phone's browser on the same network, behind a
+//        password. Shared tabs carry an antenna; the page shows only those.
+// Agents: Window ▸ Agents (⌃⌘A), once on in Settings: a hub where coding agents here and on linked ssh machines message each
+//        other and share files (hub.swift).
+// Record: Record ▸ Start Recording (⌃⌘R) records the screen to ~/Movies, with the system audio and the microphone if ticked
+//        (record.swift). A stop button sits in the menu bar while it records.
+// Music: Window ▸ Music Player (⌃⌘P), a playlist and player for mp3 and wav files, which also open from Finder (player.swift).
 import AppKit
+import CryptoKit
 import IOKit
+import Network
 import UserNotifications
 
 let defFG: UInt32 = 0x100_0000, defBG: UInt32 = 0x200_0000  // "default color" markers
@@ -46,6 +55,23 @@ struct Theme {
     var tab: UInt32 { mix(bg, fg, 0.16) }  // active tab
     var dim: UInt32 { mix(bg, fg, 0.55) }  // inactive tab text
     var sel: UInt32 { mix(bg, ansi[4], 0.4) }  // selection
+
+    /// A cell's text and background color, its terminal's defaults being fg and bg. With boldBright, bold takes the bright
+    /// colors as Terminal.app draws it: the base 8 only, and only while bold.
+    func colors(_ cell: Cell, _ fg: UInt32, _ bg: UInt32, boldBright: Bool) -> (fg: UInt32, bg: UInt32) {
+        let f = boldBright && cell.bold && cell.fg & indexed != 0 && (cell.fg & 255) < 8 ? cell.fg | 8 : cell.fg
+        var (text, back) = (resolve(f, fg), resolve(cell.bg, bg))
+        if cell.inverse { swap(&text, &back) }
+        if cell.faint { text = mix(text, back, 0.5) }  // dim: half way to the background
+        return (text, back)
+    }
+
+    private func resolve(_ c: UInt32, _ def: UInt32) -> UInt32 {
+        if c == defFG || c == defBG { return def }
+        guard c & indexed != 0 else { return c }  // truecolor
+        let i = Int(c & 255)
+        return i < 16 ? ansi[i] : cube[i - 16]
+    }
 }
 
 let solarized: [UInt32] = [0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
@@ -98,6 +124,7 @@ enum Prefs {  // persisted in UserDefaults
     // ssh connections as [user@]host[:port]: the ones kept in the sidebar's + menu, and the last 8 connected to, newest first
     static var saved: [String] { UserDefaults.standard.stringArray(forKey: "saved") ?? [] }
     static var recents: [String] { UserDefaults.standard.stringArray(forKey: "recents") ?? [] }
+    static var sharePassword: String { UserDefaults.standard.string(forKey: "sharePassword") ?? "" }  // the web page's (Share)
 }
 
 /// The hosts named in ~/.ssh/config, not its patterns.
@@ -1025,10 +1052,17 @@ extension Layout {
 
 /// A tab: its panes, the one that has the keyboard, and the machine they run on.
 final class Tab {
+    private static var count = 0
     var layout: Layout, focus: Term
     let machine: String  // "" this Mac, else how ssh reaches it
+    let id: Int  // how the web page names it
+    var shared = false  // on the web page (Share)
     private(set) var folder: String?, branch: String?  // the focused pane's, on this Mac (see refresh)
-    init(_ layout: Layout, _ machine: String) { self.layout = layout; focus = layout.terms[0]; self.machine = machine; refresh() }
+    init(_ layout: Layout, _ machine: String) {
+        self.layout = layout; focus = layout.terms[0]; self.machine = machine
+        Tab.count += 1; id = Tab.count
+        refresh()
+    }
     var dot: Mark { layout.terms.map(\.dot).max() ?? .idle }
 
     /// What the program titled it, without what agents put first (Claude Code's ✳, a spinner); else its folder, or its machine.
@@ -1076,7 +1110,7 @@ final class TermView: NSView, NSWindowDelegate {
     private var machine = ""  // the one whose tabs are shown
     var tabs: [Tab] { get { spaces[machine]?.tabs ?? [] } set { spaces[machine, default: Space()].tabs = newValue } }
     var active: Int { get { spaces[machine]?.active ?? 0 } set { spaces[machine, default: Space()].active = newValue } }
-    private var allTabs: [Tab] { spaces.values.flatMap(\.tabs) }
+    var allTabs: [Tab] { spaces.values.flatMap(\.tabs) }
     private(set) var sideW: CGFloat = 0  // the machines sidebar, with the 1pt line at its edge; 0 when hidden
     var font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular) as CTFont
     var boldFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .bold) as CTFont
@@ -1160,6 +1194,8 @@ final class TermView: NSView, NSWindowDelegate {
             symbols[name] = NSImage(systemSymbolName: name, accessibilityDescription: name)!
                 .withSymbolConfiguration(.init(pointSize: pt, weight: .medium).applying(.init(paletteColors: [dim])))!
         }
+        symbols["shared"] = NSImage(systemSymbolName: "dot.radiowaves.left.and.right", accessibilityDescription: "shared")!  // a tab on the web page
+            .withSymbolConfiguration(.init(pointSize: size - 3, weight: .semibold).applying(.init(paletteColors: [color(theme.ansi[6])])))!
         window?.appearance = NSAppearance(named: theme.bg & 0xff < 0x80 ? .darkAqua : .aqua)  // title bar to match
         window?.backgroundColor = color(theme.bar)  // shows through the transparent title bar, one piece with the tab bar
         window?.invalidateCursorRects(for: self)  // the bars changed height with the font
@@ -1267,7 +1303,7 @@ final class TermView: NSView, NSWindowDelegate {
     func windowWillClose(_ n: Notification) {
         for tab in allTabs { for t in tab.layout.terms { t.hangup() } }
         TermView.all.removeAll { $0 === self }
-        if TermView.all.isEmpty { NSApp.terminate(nil) }
+        if TermView.all.isEmpty, !NSApp.windows.contains(where: { $0.isVisible && $0.windowController is Player }) { NSApp.terminate(nil) }
     }
 
     @objc func newTab(_ sender: Any? = nil) { adopt(Tab(.leaf(spawn(near: cur)), machine)) }
@@ -1698,7 +1734,29 @@ final class TermView: NSView, NSWindowDelegate {
     }
 
     private func tabMenu(_ tab: Tab, _ e: NSEvent) {
-        popUp([("Move to New Window", #selector(moveToWindow)), ("Close Tab", #selector(closeTabItem)), ("Close Other Tabs", #selector(closeOtherTabs))], tab, e)
+        popUp([(tab.shared ? "Stop Sharing on Web" : "Share on Web…", #selector(shareTab)), ("Move to New Window", #selector(moveToWindow)),
+               ("Close Tab", #selector(closeTabItem)), ("Close Other Tabs", #selector(closeOtherTabs))], tab, e)
+    }
+
+    /// Puts the tab on the web page (Share), after showing its address and asking for the password; or takes it off.
+    @objc private func shareTab(_ item: NSMenuItem) {
+        guard let tab = item.representedObject as? Tab else { return }
+        func set(_ on: Bool) { tab.shared = on; Share.shared.update(); for v in TermView.all { v.needsDisplay = true } }
+        if tab.shared { set(false); return }
+        let pw = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
+        pw.stringValue = Prefs.sharePassword; pw.placeholderString = "Password"
+        let a = NSAlert()
+        a.messageText = "Share “\(tab.name)” on the Web?"
+        a.informativeText = "Open \(Share.address) on your phone, on this network, and enter the password. Whoever has it can type in this tab. "
+            + "The connection isn't encrypted: share only on a network you trust."
+        a.accessoryView = pw
+        a.addButton(withTitle: "Share"); a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = pw
+        a.beginSheetModal(for: window!) { r in
+            guard r == .alertFirstButtonReturn, !pw.stringValue.isEmpty else { return }
+            UserDefaults.standard.set(pw.stringValue, forKey: "sharePassword")  // a new one signs out the pages open with the old
+            set(true)
+        }
     }
 
     private func popUp(_ items: [(String, Selector)], _ object: Any?, _ e: NSEvent) {
@@ -1788,7 +1846,7 @@ final class TermView: NSView, NSWindowDelegate {
     /// Everything the tab bar and sidebar show: when it's unchanged, so are they.
     private var chromeKey: String {
         ([machine, "\(active)", collapsed.sorted().joined(separator: " ")] + machines.flatMap { m in
-            [m] + (spaces[m]?.tabs ?? []).map { "\($0.name)\t\($0.branch ?? "")\t\($0.dot.rawValue)" }
+            [m] + (spaces[m]?.tabs ?? []).map { "\($0.name)\t\($0.branch ?? "")\t\($0.dot.rawValue)\t\($0.shared)" }
         }).joined(separator: "\n")
     }
 
@@ -1807,6 +1865,7 @@ final class TermView: NSView, NSWindowDelegate {
             let buttons = tabButtons(i)
             var right = buttons.last!.minX - 4
             if tab.dot != .idle { drawMark(c, tab.dot, right - 5, mid); right -= 16 }
+            if tab.shared { icon(c, "shared", CGRect(x: right - 16, y: 0, width: 16, height: tabH)); right -= 20 }
             label(c, tab.name, x, mid, ui, on ? theme.fg : theme.dim, right - x)
             for (b, name) in zip(buttons, ["xmark", "square.split.1x2", "square.split.2x1"]) { icon(c, name, b) }
         }
@@ -1841,6 +1900,7 @@ final class TermView: NSView, NSWindowDelegate {
                 var right = w - 14
                 if tab.dot != .idle { drawMark(c, tab.dot, right - 5, mid) }
                 right -= 18
+                if tab.shared { icon(c, "shared", CGRect(x: right - 16, y: r.minY, width: 16, height: r.height)); right -= 22 }
                 if let branch = tab.branch {
                     let bw = label(c, branch, 0, mid, uiSmall, theme.dim, w * 0.35, measure: true)
                     label(c, branch, right - bw, mid, uiSmall, theme.dim, bw); right -= bw + 10
@@ -1955,20 +2015,13 @@ final class TermView: NSView, NSWindowDelegate {
         (t.dfg ?? theme.fg, t.dbg ?? theme.bg, theme.sel, theme.ansi.enumerated().map { i, c in t.pal[i] ?? c })
     }
 
-    /// Bold in the bright colors, as Terminal.app draws it: the base 8 only, and only while bold.
-    private func bright(_ cell: Cell) -> UInt32 {
-        cell.bold && cell.fg & indexed != 0 && (cell.fg & 255) < 8 ? cell.fg | 8 : cell.fg
-    }
-
     private func drawRow(_ c: CGContext, _ line: [Cell], _ left0: CGFloat, _ top: CGFloat, _ width: CGFloat, _ p: (fg: UInt32, bg: UInt32, sel: UInt32, ansi: [UInt32])) {
         let rect = CGRect(x: left0, y: top, width: width, height: ch)
         fill(c, rect.minX, rect.minY, rect.width, rect.height, p.bg)
         c.saveGState(); defer { c.restoreGState() }
         c.clip(to: rect)  // so glyphs can't leave marks in rows that won't be redrawn
         let colors = line.map { cell -> (fg: UInt32, bg: UInt32) in
-            var fg = resolve(boldBright ? bright(cell) : cell.fg, p.fg), bg = resolve(cell.bg, p.bg)
-            if cell.inverse { swap(&fg, &bg) }
-            if cell.faint { fg = mix(fg, bg, 0.5) }  // dim: half way to the background
+            let (fg, bg) = theme.colors(cell, p.fg, p.bg, boldBright: boldBright)
             return (fg: fg, bg: cell.selected ? p.sel : bg)
         }
         var x = 0
@@ -2080,13 +2133,6 @@ final class TermView: NSView, NSWindowDelegate {
         }
         c.restoreGState()
         return x
-    }
-
-    private func resolve(_ c: UInt32, _ def: UInt32) -> UInt32 {
-        if c == defFG || c == defBG { return def }
-        guard c & indexed != 0 else { return c }  // truecolor
-        let i = Int(c & 255)
-        return i < 16 ? theme.ansi[i] : cube[i - 16]
     }
 
     private func glyph(_ ch: UInt32, _ bold: Bool, _ italic: Bool = false) -> (CTFont, CGGlyph) {
@@ -2631,6 +2677,284 @@ final class DiskUsage: NSWindowController, NSWindowDelegate, NSTableViewDataSour
     }
 }
 
+// MARK: - Web sharing: the shared tabs on a page for a phone on the same network, behind a password
+
+/// While any tab is shared, serves on port 8022: the page (the shared tabs as the window's tab bar shows them, the focused pane's
+/// screen, the keys a phone's keyboard lacks), a stream of what changed on screen (server-sent events, polled 30 times a
+/// second), and what was typed there. Plain HTTP: the password keeps others out, but anyone on the network could read the traffic.
+final class Share {
+    static let shared = Share()
+    static let port: UInt16 = 8022
+    private var listener: NWListener?, timer: Timer?
+    private let salt = UUID().uuidString
+    /// The cookie the password earns, good until iTherm quits or the password changes.
+    private var token: String { SHA256.hash(data: Data((salt + Prefs.sharePassword).utf8)).map { String(format: "%02x", $0) }.joined() }
+
+    /// A page watching a tab: what it was last sent, so only rows that changed go out.
+    private final class Viewer {
+        let c: NWConnection, tab: Int
+        weak var term: Term?
+        var key = "", rows: [[Cell]] = [], tabs = "", busy = false, last = 0.0  // busy: the last event isn't sent yet
+        init(_ c: NWConnection, _ tab: Int) { self.c = c; self.tab = tab }
+    }
+    private var viewers: [Viewer] = []
+
+    var tabs: [Tab] { TermView.all.flatMap(\.allTabs).filter(\.shared) }
+
+    /// This Mac's address on the network, for the phone to open.
+    static var address: String {
+        var list: UnsafeMutablePointer<ifaddrs>?, found: [(String, String)] = []
+        if getifaddrs(&list) == 0, let list {
+            for p in sequence(first: list, next: { $0.pointee.ifa_next }) {
+                let a = p.pointee
+                guard let sa = a.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET), a.ifa_flags & UInt32(IFF_UP | IFF_LOOPBACK) == UInt32(IFF_UP) else { continue }
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    found.append((String(cString: a.ifa_name), String(cString: host)))
+                }
+            }
+            freeifaddrs(list)
+        }
+        let ip = (found.first { $0.0.hasPrefix("en") && !$0.1.hasPrefix("169.254.") } ?? found.first)?.1 ?? "localhost"  // Wi-Fi or Ethernet, not a VPN
+        return "http://\(ip):\(port)"
+    }
+
+    /// Listens while some tab is shared, and only then.
+    func update() {
+        if !tabs.isEmpty, listener == nil {
+            let p = NWParameters.tcp
+            p.allowLocalEndpointReuse = true
+            guard let l = try? NWListener(using: p, on: NWEndpoint.Port(rawValue: Share.port)!) else { return failed("The port can't be opened.") }
+            l.newConnectionHandler = { [unowned self] c in c.start(queue: .main); httpServe(c, limit: 1 << 20, handle) }
+            l.stateUpdateHandler = { [unowned self] in if case .failed(let e) = $0 { failed(e.localizedDescription) } }
+            l.start(queue: .main)
+            listener = l
+            timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [unowned self] _ in poll() }
+            RunLoop.main.add(timer!, forMode: .common)
+        } else if tabs.isEmpty, let l = listener {
+            l.cancel(); listener = nil
+            timer?.invalidate(); timer = nil
+            for v in viewers { v.c.cancel() }
+            viewers = []
+        }
+    }
+
+    private func failed(_ why: String) {
+        for tab in tabs { tab.shared = false }
+        update()
+        for v in TermView.all { v.needsDisplay = true }
+        let a = NSAlert()
+        a.messageText = "Can't share on port \(Share.port)"; a.informativeText = why
+        a.runModal()
+    }
+
+    /// GET / the page; POST /login the password, for the cookie; with it, GET /events?tab= the stream, POST /input?tab= keys.
+    private func handle(_ r: HTTPRequest, _ c: NWConnection) {
+        let signedIn = r.headers["cookie"]?.split(separator: ";").contains { Hub.same($0.trimmingCharacters(in: .whitespaces), "itherm=" + token) } == true
+        let sameOrigin = r.headers["origin"].map { $0 == "http://" + (r.headers["host"] ?? "") } ?? true  // another site can't type here
+        switch (r.method, r.path) {
+        case ("GET", "/"): httpReply(c, "200 OK", "text/html; charset=utf-8", Data(page.utf8))
+        case ("POST", "/login"):
+            if !Prefs.sharePassword.isEmpty, Hub.same(String(decoding: r.body, as: UTF8.self), Prefs.sharePassword) {
+                httpReply(c, "204 No Content", headers: "Set-Cookie: itherm=\(token); Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000\r\n")
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { httpReply(c, "403 Forbidden") }  // slows guessing
+            }
+        case _ where !signedIn: httpReply(c, "401 Unauthorized")
+        case ("GET", "/events"):
+            c.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n".utf8), completion: .contentProcessed { _ in })
+            viewers.append(Viewer(c, Int(r.query["tab"] ?? "") ?? 0))
+            c.stateUpdateHandler = { [weak self] s in
+                switch s { case .failed, .cancelled: self?.viewers.removeAll { $0.c === c }; default: break }
+            }
+        case ("POST", "/input") where sameOrigin:
+            tabs.first { "\($0.id)" == r.query["tab"] }?.focus.send([UInt8](r.body))
+            httpReply(c, "204 No Content")
+        default: httpReply(c, "404 Not Found")
+        }
+    }
+
+    private struct TabInfo: Encodable { let id: Int, name: String, dot: Int }
+    private struct Frame: Encodable { let tab: Int, app: Bool, size: [Int]?, fg: String?, bg: String?, lines: [String: String] }
+
+    /// Sends each page what changed: the list of shared tabs, and the rows of its tab's screen (all of them when the pane, its
+    /// size or its colors changed). A page still taking the last event is skipped; it gets everything since on the next tick.
+    private func poll() {
+        let shared = tabs
+        guard !shared.isEmpty else { return update() }
+        let list = String(decoding: try! JSONEncoder().encode(shared.map { TabInfo(id: $0.id, name: $0.name, dot: $0.dot.rawValue) }), as: UTF8.self)
+        let theme = themes[Prefs.theme], bright = Prefs.boldBright, now = CACurrentMediaTime()
+        for v in viewers where !v.busy {
+            var out = v.tabs == list ? "" : "event: tabs\ndata: \(list)\n\n"
+            v.tabs = list
+            let tab = shared.first { $0.id == v.tab } ?? shared[0], t = tab.focus
+            let fg = t.dfg ?? theme.fg, bg = t.dbg ?? theme.bg, key = "\(t.cols) \(t.rows) \(fg) \(bg) \(theme.name) \(bright) \(t.appCursor)"
+            let fresh = v.term !== t || v.key != key
+            if fresh { v.term = t; v.key = key; v.rows = Array(repeating: [], count: t.rows) }
+            var lines: [String: String] = [:]
+            for y in 0..<t.rows {
+                var row = t.g[y]
+                if t.cursorOn && y == t.cy && t.cx < row.count { row[t.cx].inverse.toggle() }  // a block cursor
+                if row != v.rows[y] { lines["\(y)"] = html(row, theme, fg, bg, bright); v.rows[y] = row }
+            }
+            if fresh || !lines.isEmpty {
+                let f = Frame(tab: tab.id, app: t.appCursor, size: fresh ? [t.cols, t.rows] : nil, fg: fresh ? hex(fg) : nil, bg: fresh ? hex(bg) : nil, lines: lines)
+                out += "data: \(String(decoding: try! JSONEncoder().encode(f), as: UTF8.self))\n\n"
+            }
+            if out.isEmpty && now - v.last > 15 { out = ":\n\n" }  // a comment, to find out whether the page is still there
+            guard !out.isEmpty else { continue }
+            v.busy = true; v.last = now
+            v.c.send(content: Data(out.utf8), completion: .contentProcessed { [weak v] e in v?.busy = false; if e != nil { v?.c.cancel() } })
+        }
+    }
+
+    private func hex(_ rgb: UInt32) -> String { String(format: "#%06x", rgb) }
+
+    /// A row as HTML: a span for each run of the same look, plain text where it's the terminal's defaults.
+    private func html(_ row: [Cell], _ theme: Theme, _ fg: UInt32, _ bg: UInt32, _ bright: Bool) -> String {
+        var out = "", run = "", style = ""
+        func close() { if !run.isEmpty { out += style.isEmpty ? run : "<span style=\"\(style)\">\(run)</span>" }; run = "" }
+        for cell in row where cell.ch != 0 {  // 0: the right half of a wide character
+            let (f, b) = theme.colors(cell, fg, bg, boldBright: bright)
+            var s = (f != fg ? "color:\(hex(f));" : "") + (b != bg ? "background:\(hex(b));" : "")
+            if cell.bold { s += "font-weight:bold;" }
+            if cell.italic { s += "font-style:italic;" }
+            if cell.ul > 0 || cell.strike { s += "text-decoration:" + (cell.ul > 0 ? " underline" : "") + (cell.strike ? " line-through" : "") + ";" }
+            if s != style { close(); style = s }
+            switch cell.ch {
+            case 38: run += "&amp;"
+            case 60: run += "&lt;"
+            case 62: run += "&gt;"
+            default: run.unicodeScalars.append(Unicode.Scalar(cell.ch) ?? " ")
+            }
+        }
+        if style.isEmpty { while run.last == " " { run.removeLast() } }
+        close()
+        return out
+    }
+
+    /// The page, in the theme's colors.
+    private var page: String {
+        let th = themes[Prefs.theme]
+        let vars = [("bar", th.bar), ("tab", th.tab), ("fg", th.fg), ("dim", th.dim), ("bg", th.bg), ("work", th.ansi[4]), ("done", th.ansi[2]), ("needs", th.ansi[3])]
+        return Share.html.replacingOccurrences(of: "/*theme*/", with: vars.map { "--\($0.0):\(hex($0.1));" }.joined())
+    }
+
+    private static let html = #"""
+    <!doctype html>
+    <html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name=apple-mobile-web-app-capable content=yes><title>iTherm</title>
+    <style>
+    :root{/*theme*/}
+    html,body{height:100%;margin:0}
+    body{display:flex;flex-direction:column;background:var(--bar);color:var(--fg);font:14px -apple-system,system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+    #tabs{display:flex;flex:none;overflow-x:auto;padding:3px}
+    .tab{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:6px;color:var(--dim);white-space:nowrap;cursor:pointer}
+    .tab.on{background:var(--tab);color:var(--fg)}
+    .tab small{font-size:12px;color:var(--dim)}
+    .dot{width:7px;height:7px;border-radius:50%;box-sizing:border-box}
+    .d1{border:1.5px solid var(--work)}.d2{background:var(--done)}.d3{background:var(--needs)}
+    #screen{flex:1;overflow:auto;padding:4px;background:var(--bg);font-family:ui-monospace,Menlo,monospace;white-space:pre;user-select:text;-webkit-user-select:text}
+    #screen div{height:1.2em;line-height:1.2em}
+    .off #screen{opacity:.5}
+    #keys{display:flex;flex:none;gap:4px;padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+    #keys button{flex:1;padding:10px 0;border:0;border-radius:6px;background:var(--tab);color:var(--fg);font:inherit}
+    #keys button.on{background:var(--work)}
+    #k{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:16px}
+    form{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--bar)}
+    form[hidden]{display:none}
+    form input,form button{font-size:16px;padding:8px 12px;border-radius:6px;border:1px solid var(--tab);background:var(--bg);color:var(--fg)}
+    </style></head><body>
+    <div id=tabs></div><div id=screen></div><div id=keys></div>
+    <textarea id=k autocapitalize=off autocomplete=off autocorrect=off spellcheck=false></textarea>
+    <form id=login hidden><input id=pw type=password placeholder=Password autocomplete=current-password><button>Open</button></form>
+    <script>
+    const $ = id => document.getElementById(id), scr = $('screen'), k = $('k')
+    let es, tabs = [], shown, app = false, ctrl = false, cols = 80, rows = [], pending = '', busy = false, keep = false
+    const probe = document.createElement('span')
+    probe.textContent = 'M'.repeat(10); probe.style.fontSize = '100px'; scr.append(probe)
+    const charW = probe.getBoundingClientRect().width / 1000  // a cell's width at a 1px font
+    probe.remove()
+
+    function connect(id) {
+      if (es) es.close()
+      es = new EventSource('events?tab=' + id)
+      es.onopen = () => document.body.classList.remove('off')
+      es.onerror = () => { document.body.classList.add('off'); if (es.readyState === 2) $('login').hidden = false }  // 2: refused, not signed in
+      es.addEventListener('tabs', e => { tabs = JSON.parse(e.data); drawTabs() })
+      es.onmessage = e => draw(JSON.parse(e.data))
+    }
+    function drawTabs() {
+      $('tabs').replaceChildren(...tabs.map((t, i) => {
+        const d = document.createElement('div')
+        d.className = 'tab' + (t.id === shown ? ' on' : '')
+        d.innerHTML = '<small>' + (i + 1) + '</small><span></span>' + (t.dot ? '<i class="dot d' + t.dot + '"></i>' : '')
+        d.children[1].textContent = t.name
+        d.onclick = () => connect(t.id)
+        return d
+      }))
+    }
+    function draw(f) {
+      if (f.tab !== shown) { shown = f.tab; history.replaceState(null, '', '#' + shown); drawTabs() }
+      app = f.app
+      if (f.size) {
+        cols = f.size[0]
+        rows = Array.from({length: f.size[1]}, () => document.createElement('div'))
+        scr.replaceChildren(...rows)
+        scr.style.color = f.fg; scr.style.background = f.bg
+        fit()
+      }
+      for (const i in f.lines) rows[i].innerHTML = f.lines[i]
+    }
+    function fit() { scr.style.fontSize = Math.min(15, (scr.clientWidth - 8) / cols / charW) + 'px' }  // all the columns across
+
+    function send(s) { pending += s; if (!busy) flush() }
+    async function flush() {  // one request at a time, so keys arrive in order
+      busy = true
+      while (pending) {
+        const b = pending; pending = ''
+        try { await fetch('input?tab=' + shown, {method: 'POST', body: b}) } catch {}
+      }
+      busy = false
+    }
+    function type(s) {
+      if (ctrl && s.length === 1) { s = String.fromCharCode(s.toUpperCase().charCodeAt(0) & 31); setCtrl(false) }
+      send(s)
+    }
+    function setCtrl(on) { ctrl = on; $('keys').children[2].classList.toggle('on', on) }
+    const arrow = c => () => (app ? '\x1bO' : '\x1b[') + c, seq = v => typeof v === 'function' ? v() : v
+    const named = {Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b', ArrowUp: arrow('A'), ArrowDown: arrow('B'), ArrowRight: arrow('C'),
+                   ArrowLeft: arrow('D'), Home: '\x1b[H', End: '\x1b[F', PageUp: '\x1b[5~', PageDown: '\x1b[6~', Delete: '\x1b[3~'}
+    k.onkeydown = e => {
+      if (e.isComposing || e.keyCode === 229) return  // the keyboard is composing: its text comes as input
+      let s = e.key === 'Tab' && e.shiftKey ? '\x1b[Z' : seq(named[e.key])
+      if (!s && e.ctrlKey && e.key.length === 1) s = String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31)
+      if (s) { e.preventDefault(); send(s) }
+    }
+    k.oninput = e => { if (!e.isComposing && k.value) { type(k.value.replace(/\n/g, '\r')); k.value = '' } }
+    k.addEventListener('compositionend', () => k.oninput({}))
+    for (const [label, v] of [['esc', '\x1b'], ['tab', '\t'], ['ctrl'], ['↑', arrow('A')], ['↓', arrow('B')], ['←', arrow('D')], ['→', arrow('C')]]) {
+      const b = document.createElement('button')
+      b.textContent = label
+      b.onpointerdown = () => keep = document.activeElement === k  // the keyboard stays up if it was
+      b.onmousedown = e => e.preventDefault()
+      b.onclick = () => { if (v) send(seq(v)); else setCtrl(!ctrl); if (keep) k.focus() }
+      $('keys').append(b)
+    }
+    scr.onclick = () => { if (!getSelection().toString()) k.focus() }
+    $('login').onsubmit = async e => {
+      e.preventDefault()
+      const r = await fetch('login', {method: 'POST', body: $('pw').value}).catch(() => null)
+      if (r && r.ok) { $('login').hidden = true; connect(+location.hash.slice(1) || 0) }
+      else { $('pw').value = ''; $('pw').placeholder = 'Wrong password' }
+    }
+    onresize = fit
+    if (window.visualViewport) visualViewport.onresize = () => { document.body.style.height = visualViewport.height + 'px'; scrollTo(0, 0); fit() }
+    connect(+location.hash.slice(1) || 0)
+    </script></body></html>
+    """#
+}
+
 // MARK: - App: menu bar + settings window
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -2639,6 +2963,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let fanCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let boldCheck = NSButton(checkboxWithTitle: "Bold text in the bright colors", target: nil, action: nil)
     private let metaCheck = NSButton(checkboxWithTitle: "Option is Meta (sends Esc + the key)", target: nil, action: nil)
+    private let hubCheck = NSButton(checkboxWithTitle: "Hub for coding agents to message each other (Window ▸ Agents)", target: nil, action: nil)
+    private let joinCheck = NSButton(checkboxWithTitle: "Machines on the network can ask to be linked (Bonjour)", target: nil, action: nil)
+    private let webField = NSTextField(), webLabel = NSTextField(labelWithString: "")
     private let fanStart = NSSlider(value: 0, minValue: 50, maxValue: 90, target: nil, action: nil)
     private let fanSpeed = NSSlider(value: 0, minValue: 10, maxValue: 100, target: nil, action: nil)
     private let sizeLabel = NSTextField(labelWithString: ""), startLabel = NSTextField(labelWithString: "")
@@ -2646,7 +2973,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ n: Notification) {  // closing the last window saves none: it was closed on purpose
         UserDefaults.standard.set(try? JSONEncoder().encode(TermView.all.map(\.session)), forKey: "session")
+        Hub.shared.quit()
     }
+
+    func application(_ app: NSApplication, open urls: [URL]) { Player.shared.open(urls) }  // Open With ▸ iTherm
+
+    @objc func showPlayer(_ sender: Any?) { Player.shared.showWindow(nil) }
 
     @objc func showSettings(_ sender: Any?) {
         if settings == nil {
@@ -2662,10 +2994,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             syncFanCheck()
             boldCheck.state = Prefs.boldBright ? .on : .off
             metaCheck.state = Prefs.optionMeta ? .on : .off
+            hubCheck.state = Hub.enabled ? .on : .off
+            joinCheck.state = Hub.acceptJoins ? .on : .off
+            webField.stringValue = Hub.shared.webKey
+            webField.placeholderString = "Web chat key (empty: off)"
+            webField.cell?.sendsActionOnEndEditing = true
+            webField.widthAnchor.constraint(equalToConstant: 260).isActive = true
+            webLabel.isSelectable = true
             fanStart.integerValue = Prefs.fanStart; fanSpeed.integerValue = Prefs.fanSpeed
             for s in [fanStart, fanSpeed] { s.widthAnchor.constraint(equalToConstant: 180).isActive = true }
             labels()
-            for c in [fontPop, sizeStep, themePop, fanCheck, fanStart, fanSpeed, boldCheck, metaCheck] as [NSControl] { c.target = self; c.action = #selector(changed) }
+            for c in [fontPop, sizeStep, themePop, fanCheck, fanStart, fanSpeed, boldCheck, metaCheck, hubCheck, joinCheck, webField] as [NSControl] { c.target = self; c.action = #selector(changed) }
             let grid = NSGridView(views: [
                 [NSTextField(labelWithString: "Font:"), fontPop],
                 [NSTextField(labelWithString: "Size:"), NSStackView(views: [sizeStep, sizeLabel])],
@@ -2675,6 +3014,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 [NSTextField(labelWithString: "Fans:"), fanCheck],
                 [NSTextField(labelWithString: "Start at:"), NSStackView(views: [fanStart, startLabel])],
                 [NSTextField(labelWithString: "Up to:"), NSStackView(views: [fanSpeed, speedLabel])],
+                [NSTextField(labelWithString: "Agents:"), hubCheck],
+                [NSGridCell.emptyContentView, joinCheck],
+                [NSTextField(labelWithString: "Web chat:"), webField],
+                [NSGridCell.emptyContentView, webLabel],
             ])
             grid.column(at: 0).xPlacement = .trailing
             grid.rowAlignment = .lastBaseline
@@ -2711,6 +3054,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             d.set(fanCheck.state == .on, forKey: "fanControl")
             monitor.control(fanCheck.state == .on)
         }
+        if let b = sender as? NSButton, b === hubCheck || b === joinCheck {
+            d.set(hubCheck.state == .on, forKey: "hubEnabled")
+            d.set(joinCheck.state == .on, forKey: "hubJoin")
+            Hub.shared.update()
+        }
+        if sender as? NSTextField === webField, webField.stringValue != Hub.shared.webKey {
+            d.set(webField.stringValue, forKey: "hubWebKey")
+            Hub.shared.update()
+        }
         labels()
         for v in TermView.all { v.applySettings() }
     }
@@ -2725,6 +3077,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sizeLabel.stringValue = "\(Int(sizeStep.doubleValue)) pt"
         startLabel.stringValue = "\(fanStart.integerValue)°C"
         speedLabel.stringValue = "\(fanSpeed.integerValue)% by \(fanStart.integerValue + 15)°C"
+        webLabel.stringValue = webField.stringValue.isEmpty ? "Off. Whoever has the key can command your agents: make it long."
+            : "On your phone: http://\(Hub.localName):\(Hub.joinPort)/ui"
     }
 }
 
@@ -2741,34 +3095,56 @@ func item(_ title: String, _ action: Selector, _ key: String, _ target: AnyObjec
     return i
 }
 
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--fan-helper" { fanHelper(CommandLine.arguments[2]) }
-
-for v in ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID"] { unsetenv(v) }  // don't inherit the launching terminal's identity
-setenv("TERM", "xterm-256color", 1)
-setenv("COLORTERM", "truecolor", 1)  // what makes vim, bat, delta and friends use 24-bit color
-let lang = getenv("LANG").map { String(cString: $0) } ?? ""
-if !lang.lowercased().contains("utf-8") { setenv("LANG", "en_US.UTF-8", 1) }  // a C locale, or none at all, would turn our UTF-8 into ?
-setlocale(LC_CTYPE, "en_US.UTF-8")  // so wcwidth knows about wide characters
-
-let app = NSApplication.shared
 let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(.regular)
-app.mainMenu = NSMenu()
-let machinesItem = item("Show/Hide Machines", #selector(TermView.toggleMachines), "s")
-machinesItem.keyEquivalentModifierMask = [.command, .control]
-for m in [
-    menu("iTherm", [item("Settings…", #selector(AppDelegate.showSettings), ",", delegate), .separator(),
-                  item("Hide iTherm", #selector(NSApplication.hide), "h"), item("Quit iTherm", #selector(NSApplication.terminate), "q")]),
-    menu("Shell", [item("New Tab", #selector(TermView.newTab), "t"), item("Close Tab", #selector(TermView.closeTab), "w"), .separator(),
-                   item("Split Vertically", #selector(TermView.splitVertically), "d"), item("Split Horizontally", #selector(TermView.splitHorizontally), "D")]),
-    menu("Edit", [item("Copy", #selector(TermView.copy(_:)), "c"), item("Paste", #selector(TermView.paste), "v"),
-                  item("Select All", #selector(TermView.selectAll), "a")]),
-    menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize), "m"), machinesItem, .separator(),
-                    item("Previous Tab", #selector(TermView.prevTab), "{"), item("Next Tab", #selector(TermView.nextTab), "}")]),
-] { app.mainMenu!.addItem(m) }
-
 let monitor = Monitor()
-TermView.restore()
-app.activate(ignoringOtherApps: true)
-app.run()
+
+@main enum Main {
+    static func main() {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--fan-helper" { fanHelper(CommandLine.arguments[2]) }
+        if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--hub" { Hub.runStandalone(Array(CommandLine.arguments.dropFirst(2))) }
+
+        for v in ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID"] { unsetenv(v) }  // don't inherit the launching terminal's identity
+        setenv("TERM", "xterm-256color", 1)
+        setenv("COLORTERM", "truecolor", 1)  // what makes vim, bat, delta and friends use 24-bit color
+        let lang = getenv("LANG").map { String(cString: $0) } ?? ""
+        if !lang.lowercased().contains("utf-8") { setenv("LANG", "en_US.UTF-8", 1) }  // a C locale, or none at all, would turn our UTF-8 into ?
+        setlocale(LC_CTYPE, "en_US.UTF-8")  // so wcwidth knows about wide characters
+
+        let app = NSApplication.shared
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.mainMenu = NSMenu()
+        let machinesItem = item("Show/Hide Machines", #selector(TermView.toggleMachines), "s")
+        machinesItem.keyEquivalentModifierMask = [.command, .control]
+        let agentsItem = item("Agents", #selector(Hub.showWindow), "a", Hub.shared)
+        agentsItem.keyEquivalentModifierMask = [.command, .control]
+        let playerItem = item("Music Player", #selector(AppDelegate.showPlayer), "p", delegate)
+        playerItem.keyEquivalentModifierMask = [.command, .control]
+        let recorder = ScreenRecorder.shared, recordItem = item("Start Recording", #selector(ScreenRecorder.toggle), "r", recorder)
+        recordItem.keyEquivalentModifierMask = [.command, .control]
+        for m in [
+            menu("iTherm", [item("Settings…", #selector(AppDelegate.showSettings), ",", delegate), .separator(),
+                          item("Hide iTherm", #selector(NSApplication.hide), "h"), item("Quit iTherm", #selector(NSApplication.terminate), "q")]),
+            menu("Shell", [item("New Tab", #selector(TermView.newTab), "t"), item("Close Tab", #selector(TermView.closeTab), "w"), .separator(),
+                           item("Split Vertically", #selector(TermView.splitVertically), "d"), item("Split Horizontally", #selector(TermView.splitHorizontally), "D")]),
+            menu("Edit", [item("Copy", #selector(TermView.copy(_:)), "c"), item("Paste", #selector(TermView.paste), "v"),
+                          item("Select All", #selector(TermView.selectAll), "a")]),
+            menu("Record", [recordItem, .separator(), item("System Audio", #selector(ScreenRecorder.toggleSystemAudio), "", recorder),
+                            item("Microphone", #selector(ScreenRecorder.toggleMicrophone), "", recorder)]),
+            menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize), "m"), machinesItem, agentsItem, playerItem, .separator(),
+                            item("Previous Tab", #selector(TermView.prevTab), "{"), item("Next Tab", #selector(TermView.nextTab), "}")]),
+        ] { app.mainMenu!.addItem(m) }
+
+        _ = monitor
+        TermView.restore()
+        Hub.shared.knownHosts = { sshHosts() + Prefs.saved + Prefs.recents }
+        Hub.shared.openTab = { host in
+            let v = TermView.all.first ?? TermView.open()
+            v.show(host)
+            v.window?.makeKeyAndOrderFront(nil)
+        }
+        Hub.shared.update()
+        app.activate(ignoringOtherApps: true)
+        app.run()
+    }
+}

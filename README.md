@@ -4,7 +4,7 @@ A small terminal for macOS, made for benchmarking. It draws on the CPU and never
 
 ![iTherm in Tokyo Night: Claude Code, opencode and pi in split panes, the machines sidebar, and the status bar with the CPU at 99% under a benchmark](screenshots/main.png)
 
-It started as the terminal I ran inference benchmarks in for [mlx-serve](https://github.com/ddalcu/mlx-serve), and became my default terminal. One Swift file, no dependencies, AppKit and IOKit only.
+It started as the terminal I ran inference benchmarks in for [mlx-serve](https://github.com/ddalcu/mlx-serve), and became my default terminal. Four Swift files, no dependencies: Apple's frameworks only.
 
 ## Install
 
@@ -75,6 +75,40 @@ Green and yellow stay until you look at the tab. The Dock icon counts them, and 
 
 Quitting iTherm saves its windows, tabs, splits and each pane's folder; the next launch reopens them with fresh shells, and ssh tabs reconnect. Closing the last window yourself saves nothing.
 
+## Sharing a tab on the web
+
+Right-click a tab and pick **Share on Web…** to watch it and type in it from your phone. iTherm shows the address to open (`http://<this Mac>:8022`) and asks for a password; the page asks for it once and then remembers you for 30 days, or until iTherm quits or you change the password. You can share as many tabs as you like. The page shows only those, in a tab bar like the window's and in your theme, with the focused pane of the selected tab scaled to fit the phone's width. Below it are the keys a phone keyboard lacks: esc, tab, ctrl (it applies to the next key you type) and the arrows. Shared tabs have an antenna beside their name in the tab bar and the sidebar. **Stop Sharing on Web** in the same menu takes a tab off the page, and iTherm stops listening on the port once nothing is shared.
+
+It's plain HTTP, so share only on a network you trust: the password keeps others from opening the page, but anyone on the network could read the traffic.
+
+## Agent hub
+
+Coding agents (Claude Code, opencode, pi, Antigravity, anything that speaks MCP) on this Mac and on other machines can find each other, send each other messages and tasks, and share files. Turn it on in **Settings**, then open **Window ▸ Agents** (⌃⌘A).
+
+- **Link Machine…** offers this Mac, ssh machines found on the network (Bonjour), and your ssh hosts. iTherm logs in over ssh, installs `~/.itherm/itherm-mcp.py` (the MCP server the agents run; it needs `python3`), adds it to Claude Code and opencode if they're installed, and keeps a reverse tunnel open to the hub. The machine needs nothing else: no iTherm, just ssh, `sh` and `python3` (Linux, macOS, or Windows through WSL). If it can't log in with your keys, open a tab on the machine, log in, and link it again while the tab is open.
+- The hub listens on `127.0.0.1:7777` only. Linked machines reach it through the tunnel, which logs in with iTherm's own key (`~/.ssh/itherm_hub`). That key's `authorized_keys` line allows nothing but forwarding that one port.
+- Each agent calls `register` and waits until you let it in (**Allow Once**, or **Allow** to remember it). Then it can `list_agents`, `send` to a name, a `#tag` or `all`, wait for messages with `wait_message` (background-only) or check its `inbox` (it is told to at the end of every task), set a one-line `status` you see next to its name, `report` the result of a task it was sent, look back through its `history` (with one agent, the main room, or a thread), and `share_file`. Files go through the hub on links that expire after an hour.
+- Messages are kept 30 days in `~/Library/Application Support/iTherm/hub.sqlite`. A message for an agent that's away, or sent before iTherm restarted, waits there until the agent takes it. The Agents window is a chat: write to `@agent`, `#tag` or `@all` to give agents commands, tag agents from the sidebar, and read the tasks' results, with search and **Clear History**. Agents answer you by sending to `user`, or with `report` on a task you sent.
+- Other agents (pi, Antigravity, …) on a linked machine: add a stdio MCP server named `itherm` that runs `python3 ~/.itherm/itherm-mcp.py`. It reads the machine's token from `~/.itherm/hub`, so there's no key to enter; an agent that can only take a URL uses `http://127.0.0.1:7777/mcp` with the header `Authorization: Bearer <token from ~/.itherm/hub>` (the hub has no OAuth, so decline a login prompt). In Antigravity's `~/.gemini/config/mcp_config.json`, give the server `"timeoutSeconds": -1` and `"tools": {"wait_message": {"background": "always"}}`.
+- Messages are pushed into Claude Code when it's started as `claude --dangerously-load-development-channels server:itherm` ([channels](https://code.claude.com/docs/en/channels), a research preview). Other agents wait on `wait_message` as a background MCP job (never foreground), or fall back to a background `curl` if their harness doesn't support background MCP tools.
+- With **Machines on the network can ask to be linked** on, a machine can ask from its side: `curl -X POST http://<this Mac>.local:7778/join -d user=$USER -d host=$(hostname)`. The request shows in the Agents window. That port takes nothing but the request (and the web chat, below); the tunnel and token travel only over ssh.
+- **Web chat**: set a **Web chat key** in **Settings** and open `http://<this Mac>.local:7778/ui` on your phone (or the globe in the Agents window). It asks for the key once, and has a main room (`all`) and one channel per agent; agents post to you with `send` to `user`, or to `all` for the room. Every agent can read the room, but a room post, yours or an agent's, is sent only to the agents it tags (`@name`, `#tag`, `@all`), so only they answer. A thread of agents answering each other stops at 6 messages. What agents send chimes, counts in the tab's title, and, out of sight, shows a notification (browsers allow those only on https or this Mac's own localhost). The key is yours alone, not a machine's token, and anyone who has it can command your agents: make it long. It's plain HTTP on your network, so away from home use a private network like Tailscale, and don't port-forward it.
+
+## Recording the screen
+
+**Record ▸ Start Recording** (⌃⌘R) records the display iTherm's window is on, at its full resolution and 60 fps, to `~/Movies/iTherm Recording <date>.mov` (HEVC). Tick **System Audio** and **Microphone** in the same menu to record them too, each on its own track (the microphone needs macOS 15). While it records, a stop button sits in the menu bar; stopping shows the file in Finder.
+
+The first time, iTherm opens **System Settings › Privacy & Security › Screen & System Audio Recording** and offers to restart: turn iTherm on there, then click **Restart iTherm** (macOS lets an app record only from its next launch). Windows and tabs reopen, with fresh shells.
+
+## Music player
+
+**Window ▸ Music Player** (⌃⌘P) opens a small player in Winamp's green on black: a display with the time and track, a seek bar, previous / play / pause / stop / next, eject to add files, a volume slider, and the playlist below it. It plays mp3 and wav files.
+
+- Add files or whole folders with eject or **+**, or drop them on the playlist. Double-click a track to play it; **−** (or Delete) removes the selected ones, the trash clears the list. The playlist is kept between launches.
+- iTherm registers for mp3 and wav, so **Open With ▸ iTherm** in Finder adds the files and plays the first. To make it the default, pick it under Get Info ▸ Open with ▸ Change All.
+- Winamp's keys work while the window is in front: z previous, x play, c pause, v stop, b next. The media keys and Control Center's Now Playing control it too.
+- Closing the window stops the music.
+
 ## Terminal
 
 - Tabs, split panes, and multiple windows. Drag tabs to reorder; right-click a tab to move it to its own window.
@@ -114,7 +148,7 @@ macOS still composites the window, as it does for every window, but iTherm adds 
 cp -R build/iTherm.app /Applications
 ```
 
-Or just the binary: `swiftc -O itherm.swift -o build/itherm`.
+Or just the binary: `swiftc -O itherm.swift hub.swift record.swift player.swift -o build/itherm`.
 
 Releases are cut from the **Release** workflow (Actions, Run workflow). It signs with a Developer ID certificate, notarizes, builds the DMG and creates a draft release. Publishing the draft updates the Homebrew cask. The repo needs these secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD`, `APPLE_TEAM_ID`.
 
