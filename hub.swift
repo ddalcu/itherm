@@ -1589,10 +1589,9 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
     private let composerPane = StyledView(fill: .controlBackgroundColor.withAlphaComponent(0.28))
     private let replyBanner = StyledView(fill: .controlAccentColor.withAlphaComponent(0.11), stroke: .controlAccentColor.withAlphaComponent(0.30), radius: 8)
     private let replyLabel = NSTextField(labelWithString: "")
-    private let chipsWrap = WrapView(hSpacing: 6, vSpacing: 5)
     private let resolvedLabel = NSTextField(labelWithString: "")
     private let errorLabel = NSTextField(labelWithString: "")
-    private let inputBox = StyledView(fill: .textBackgroundColor, stroke: .separatorColor.withAlphaComponent(0.75), radius: 12)
+    private let inputBox = StyledView(fill: .textBackgroundColor, stroke: .separatorColor.withAlphaComponent(0.75), radius: 18)
     private let composerScroll = NSScrollView()
     private let composerText = ComposerTextView()
     private var composerHeight: NSLayoutConstraint!
@@ -1607,12 +1606,10 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
 
     // UI state preserved across reloads
     private var filter: Filter = .all
-    private var selectedTargets: [String] = []   // e.g. ["@all"], ["@claude-mlx"], ["#worker"]
     private var replyingTo: Hub.Message?
     private var activePopover: NSPopover?
     private var popoverRefresh: (() -> Void)?
     private var lastChatKey = ""
-    private var lastChipsKey = ""
     private var lastFilterKey = ""
     private var forceScrollToBottom = true
     private var copyResetTask: DispatchWorkItem?
@@ -1705,7 +1702,7 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         sidebarStack.orientation = .vertical
         sidebarStack.alignment = .width
         sidebarStack.spacing = 8
-        sidebarStack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 16, right: 12)
+        sidebarStack.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 16, right: 0)
         sidebarStack.translatesAutoresizingMaskIntoConstraints = false
 
         sidebarDoc.translatesAutoresizingMaskIntoConstraints = false
@@ -1751,8 +1748,8 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
             sidebarDoc.widthAnchor.constraint(equalTo: sidebarScroll.contentView.widthAnchor),
             sidebarStack.topAnchor.constraint(equalTo: sidebarDoc.topAnchor),
             sidebarStack.bottomAnchor.constraint(equalTo: sidebarDoc.bottomAnchor),
-            sidebarStack.leadingAnchor.constraint(equalTo: sidebarDoc.leadingAnchor),
-            sidebarStack.trailingAnchor.constraint(equalTo: sidebarDoc.trailingAnchor),
+            sidebarStack.leadingAnchor.constraint(equalTo: sidebarDoc.leadingAnchor, constant: 8),
+            sidebarStack.trailingAnchor.constraint(equalTo: sidebarDoc.trailingAnchor, constant: -8),
         ])
     }
 
@@ -1806,7 +1803,7 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         chatStack.orientation = .vertical
         chatStack.alignment = .width
         chatStack.spacing = 10
-        chatStack.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
+        chatStack.edgeInsets = NSEdgeInsets(top: 16, left: 0, bottom: 16, right: 0)  // sides are constraints: a stack drops its side insets for wrapping text
         chatStack.translatesAutoresizingMaskIntoConstraints = false
 
         chatDoc.translatesAutoresizingMaskIntoConstraints = false
@@ -1859,9 +1856,6 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         ])
         composerStack.addArrangedSubview(replyBanner)
 
-        // Quick target chips
-        chipsWrap.translatesAutoresizingMaskIntoConstraints = false
-        composerStack.addArrangedSubview(chipsWrap)
 
         // Resolved recipients & inline feedback row
         resolvedLabel.font = .systemFont(ofSize: 11)
@@ -1897,7 +1891,7 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         composerText.isHorizontallyResizable = false
         composerText.autoresizingMask = [.width]
         composerText.textContainer?.widthTracksTextView = true
-        composerText.placeholder = "Message agents… (@agent, #tag, @all · ↵ Send, ⇧↵ Newline)"
+        composerText.placeholder = ""  // names the open conversation, set by updateComposerMeta
         composerText.onSend = { [weak self] in self?.sendMessage() }
         composerText.onAutocompleteMove = { [weak self] delta in self?.moveAutocomplete(delta) ?? false }
         composerText.onAutocompleteAccept = { [weak self] in self?.acceptAutocomplete() ?? false }
@@ -1965,7 +1959,7 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
 
             filterScroll.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 14),
             filterScroll.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            filterScroll.heightAnchor.constraint(equalToConstant: 28),
+            filterScroll.heightAnchor.constraint(equalToConstant: 36),
             filterScroll.trailingAnchor.constraint(equalTo: search.leadingAnchor, constant: -10),
 
             filterDoc.heightAnchor.constraint(equalTo: filterScroll.contentView.heightAnchor),
@@ -2000,8 +1994,8 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
             chatDoc.widthAnchor.constraint(equalTo: chatScroll.contentView.widthAnchor),
             chatStack.topAnchor.constraint(equalTo: chatDoc.topAnchor),
             chatStack.bottomAnchor.constraint(equalTo: chatDoc.bottomAnchor),
-            chatStack.leadingAnchor.constraint(equalTo: chatDoc.leadingAnchor),
-            chatStack.trailingAnchor.constraint(equalTo: chatDoc.trailingAnchor),
+            chatStack.leadingAnchor.constraint(equalTo: chatDoc.leadingAnchor, constant: 18),
+            chatStack.trailingAnchor.constraint(equalTo: chatDoc.trailingAnchor, constant: -18),
 
             composerSep.leadingAnchor.constraint(equalTo: mainPane.leadingAnchor),
             composerSep.trailingAnchor.constraint(equalTo: mainPane.trailingAnchor),
@@ -2042,24 +2036,13 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
     // MARK: - Reload (Focus-Safe & Scroll-Preserving)
 
     func reload() {
-        let hub = Hub.shared
-        // Prune selected targets that no longer exist
-        let validAgents = Set(hub.agents.filter { $0.state == .approved && $0.messages }.map(\.name))
-        let validTags = Set(hub.allTags)
-        selectedTargets.removeAll { tok in
-            if tok == "@all" { return false }
-            if tok.hasPrefix("#") { return !validTags.contains(String(tok.dropFirst())) }
-            if tok.hasPrefix("@") { return !validAgents.contains(String(tok.dropFirst())) }
-            return true
-        }
         // Reset filter if filtered tag no longer exists (keep agent filter so user can still read past history)
-        if case .tag(let t) = filter, !validTags.contains(t) { filter = .all }
+        if case .tag(let t) = filter, !Hub.shared.allTags.contains(t) { filter = .all }
 
         reloadHeader()
         reloadSidebar()
         reloadFilterBar()
         reloadChat()
-        reloadComposerChips()
         updateComposerMeta()
         popoverRefresh?()
     }
@@ -2090,37 +2073,62 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         sidebarStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
         guard Hub.enabled else {
-            let offCard = StyledView(fill: .controlBackgroundColor.withAlphaComponent(0.55), stroke: .separatorColor.withAlphaComponent(0.4), radius: 10)
-            let msg = wrapLabel("The agent hub is turned off.\n\nTurn it on in Settings (⌘,) to connect coding agents on this Mac and linked machines.", 11.5, .secondaryLabelColor)
-            offCard.addSubview(msg)
-            pin(msg, in: offCard, inset: 12)
-            sidebarStack.addArrangedSubview(offCard)
+            sidebarStack.addArrangedSubview(padded(wrapLabel("The agent hub is turned off.\n\nTurn it on in Settings (⌘,) to connect coding agents on this Mac and linked machines.", 11.5, .secondaryLabelColor)))
             return
         }
 
         // Pending Requests
         let pending = hub.agents.filter { $0.state == .pending }
         if !pending.isEmpty || !hub.joins.isEmpty {
-            sidebarStack.addArrangedSubview(sectionHeader("PENDING REQUESTS", count: pending.count + hub.joins.count, accent: .systemOrange))
+            sidebarStack.addArrangedSubview(padded(sectionHeader("PENDING REQUESTS", count: pending.count + hub.joins.count, accent: .systemOrange)))
             for a in pending { sidebarStack.addArrangedSubview(pendingAgentCard(a)) }
             for j in hub.joins { sidebarStack.addArrangedSubview(pendingJoinCard(j)) }
             sidebarStack.setCustomSpacing(14, after: sidebarStack.arrangedSubviews.last!)
         }
 
-        // Connected Agents
+        // Conversations, as the web chat lists them: the main room, then one per agent and one per tag.
         let inside = hub.agents.filter { $0.state == .approved }
+        let msgs = hub.recent("")
+        func preview(_ m: Hub.Message?) -> String {
+            guard let m else { return "No messages yet" }
+            return "\(m.from == "user" ? "You" : m.from): " + m.text.replacingOccurrences(of: "\n", with: " ")
+        }
+        sidebarStack.addArrangedSubview(conversationRow(
+            icon: roundIcon("person.2.fill", .controlAccentColor), title: "Main room",
+            lines: [(preview(msgs.last), .secondaryLabelColor)], selected: filter == .all
+        ) { [weak self] in self?.setFilter(.all) })
+        sidebarStack.setCustomSpacing(14, after: sidebarStack.arrangedSubviews.last!)
+
         let onlineCount = inside.filter { $0.waiter != nil || $0.push }.count
         let trailingBadge: NSView? = onlineCount > 0 ? pillBadge("\(onlineCount) live", fill: .systemGreen.withAlphaComponent(0.16), textColor: .systemGreen) : nil
-        sidebarStack.addArrangedSubview(sectionHeader("AGENTS", count: inside.count, trailing: trailingBadge))
-
+        sidebarStack.addArrangedSubview(padded(sectionHeader("AGENTS", count: inside.count, trailing: trailingBadge)))
         if inside.isEmpty {
-            let emptyCard = StyledView(fill: .controlBackgroundColor.withAlphaComponent(0.40), stroke: .separatorColor.withAlphaComponent(0.35), radius: 10)
-            let l = wrapLabel("No agents connected yet.\nLink this Mac below or add the itherm MCP server to a coding agent.", 11, .secondaryLabelColor)
-            emptyCard.addSubview(l)
-            pin(l, in: emptyCard, inset: 10)
-            sidebarStack.addArrangedSubview(emptyCard)
-        } else {
-            for a in inside { sidebarStack.addArrangedSubview(agentCard(a)) }
+            sidebarStack.addArrangedSubview(padded(wrapLabel("No agents connected yet. Link this Mac below or add the itherm MCP server to a coding agent.", 11, .secondaryLabelColor)))
+        }
+        for a in inside {
+            let last = msgs.last { $0.from == a.name || recipientList($0.to).contains(a.name) }
+            var lines = [(preview(last), NSColor.secondaryLabelColor)]
+            if !a.status.isEmpty { lines.append((a.status, .controlAccentColor)) }
+            let settings = iconButton("ellipsis.circle", tooltip: "Tags, permissions & details", size: 13.5, color: .secondaryLabelColor) { [weak self] btn in
+                self?.showAgentSettingsPopover(for: a, from: btn)
+            }
+            let row = conversationRow(icon: AvatarView(name: a.name, size: 28, online: a.waiter != nil || a.push), title: a.name, muted: !a.messages,
+                                      lines: lines, selected: filter == .agent(a.name), trailing: settings) { [weak self] in self?.setFilter(.agent(a.name)) }
+            row.toolTip = ([a.harness, presence(a)] + (a.messages ? [] : ["messages off"]) + a.tags.map { "#" + $0 }).joined(separator: " · ")
+            sidebarStack.addArrangedSubview(row)
+        }
+
+        let tags = hub.allTags
+        if !tags.isEmpty {
+            sidebarStack.setCustomSpacing(14, after: sidebarStack.arrangedSubviews.last!)
+            sidebarStack.addArrangedSubview(padded(sectionHeader("TAGS", count: tags.count)))
+            for tag in tags {
+                let members = inside.filter { $0.tags.contains(tag) }.map(\.name).joined(separator: ", ")
+                sidebarStack.addArrangedSubview(conversationRow(
+                    icon: roundIcon("number", Self.color(for: tag)), title: "#\(tag)",
+                    lines: [(members, .secondaryLabelColor)], selected: filter == .tag(tag)
+                ) { [weak self] in self?.setFilter(.tag(tag)) })
+            }
         }
 
         if let last = sidebarStack.arrangedSubviews.last { sidebarStack.setCustomSpacing(16, after: last) }
@@ -2130,11 +2138,10 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
                                  stroke: .controlAccentColor.withAlphaComponent(0.30), textColor: .controlAccentColor, fontSize: 10.5) { [weak self] view in
             self?.linkMenu(view)
         }
-        sidebarStack.addArrangedSubview(sectionHeader("MACHINES", count: hub.machines.count, trailing: linkBtn))
+        sidebarStack.addArrangedSubview(padded(sectionHeader("MACHINES", count: hub.machines.count, trailing: linkBtn)))
 
         if hub.machines.isEmpty && hub.linking.isEmpty {
-            let l = wrapLabel("None linked yet. Click Link… to set up this Mac or an SSH host.", 11, .secondaryLabelColor)
-            sidebarStack.addArrangedSubview(l)
+            sidebarStack.addArrangedSubview(padded(wrapLabel("None linked yet. Click Link… to set up this Mac or an SSH host.", 11, .secondaryLabelColor)))
         } else {
             for m in hub.machines { sidebarStack.addArrangedSubview(machineRow(m)) }
             for h in hub.linking.sorted() { sidebarStack.addArrangedSubview(linkingRow(h)) }
@@ -2236,165 +2243,97 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         return card
     }
 
-    private func agentCard(_ a: Hub.Agent) -> NSView {
-        let isSelected = (filter == .agent(a.name))
-        let online = a.waiter != nil || a.push
-        let card = StyledView(
-            fill: isSelected ? .controlAccentColor.withAlphaComponent(0.14) : .controlBackgroundColor.withAlphaComponent(0.62),
-            stroke: isSelected ? .controlAccentColor.withAlphaComponent(0.55) : .separatorColor.withAlphaComponent(0.42),
-            strokeWidth: isSelected ? 1.5 : 1,
-            radius: 10
-        )
+    /// Where an agent is: listening, push, or when it was last seen.
+    private func presence(_ a: Hub.Agent) -> String {
+        if a.waiter != nil { return "listening" }
+        if a.push { return "push" }
+        let mins = max(0, Int(Date().timeIntervalSince(a.seen)) / 60)
+        return mins == 0 ? "just now" : mins < 60 ? "seen \(mins)m ago" : "seen \(mins / 60)h ago"
+    }
 
-        let root = NSStackView()
-        root.orientation = .vertical
-        root.alignment = .width
-        root.spacing = 7
-        root.translatesAutoresizingMaskIntoConstraints = false
+    /// A sidebar row the way the web chat lists its conversations: icon, name, then a line or two (last message, status),
+    /// filled when it's the open one. Clicking it opens that conversation.
+    private func conversationRow(icon: NSView, title: String, muted: Bool = false, lines: [(String, NSColor)], selected: Bool,
+                                 trailing: NSView? = nil, onClick: @escaping () -> Void) -> NSView {
+        let row = StyledView(fill: selected ? .labelColor.withAlphaComponent(0.1) : nil, radius: 8)
+        let click = ClickContainer(onClick)
+        row.addSubview(click)
+        pin(click, in: row, inset: 0)
 
-        // Clickable top area (select channel / filter)
-        let headerClick = ClickContainer { [weak self] in
-            guard let self else { return }
-            if self.filter == .agent(a.name) {
-                self.setFilter(.all)
-            } else {
-                self.setFilter(.agent(a.name))
-                if a.messages { self.selectExclusiveTarget("@\(a.name)") }
-            }
+        func label(_ s: String, _ font: NSFont, _ color: NSColor) -> NSTextField {
+            let l = NSTextField(labelWithString: s)
+            l.font = font
+            l.textColor = color
+            l.lineBreakMode = .byTruncatingTail
+            l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return l
         }
-        headerClick.translatesAutoresizingMaskIntoConstraints = false
+        let name = label(title, .systemFont(ofSize: 13, weight: .semibold), muted ? .secondaryLabelColor : .labelColor)
+        let col = NSStackView(views: [name] + lines.map { label($0.0, .systemFont(ofSize: 11.5), $0.1) })
+        col.orientation = .vertical
+        col.alignment = .leading
+        col.spacing = 1
+        col.translatesAutoresizingMaskIntoConstraints = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        click.addSubview(icon)
+        click.addSubview(col)
 
-        let avatar = AvatarView(name: a.name, size: 28, online: online)
-        avatar.translatesAutoresizingMaskIntoConstraints = false
-
-        let nameLabel = NSTextField(labelWithString: a.name)
-        nameLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        nameLabel.textColor = .labelColor
-        nameLabel.lineBreakMode = .byTruncatingTail
-
-        let nameRow = NSStackView(views: [nameLabel])
-        nameRow.orientation = .horizontal
-        nameRow.alignment = .centerY
-        nameRow.spacing = 4
-        if !a.messages {
-            let muted = NSImageView(image: symbolImage("bell.slash.fill", size: 10) ?? NSImage())
-            muted.contentTintColor = .tertiaryLabelColor
-            muted.toolTip = "Messages disabled for this agent"
-            nameRow.addArrangedSubview(muted)
-        }
-
-        let statusText: String
-        if a.waiter != nil {
-            statusText = "listening"
-        } else if a.push {
-            statusText = "push"
+        var cs = [
+            icon.leadingAnchor.constraint(equalTo: click.leadingAnchor, constant: 8),
+            icon.centerYAnchor.constraint(equalTo: click.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 28),
+            icon.heightAnchor.constraint(equalToConstant: 28),
+            col.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 10),
+            col.topAnchor.constraint(equalTo: click.topAnchor, constant: 7),
+            col.bottomAnchor.constraint(equalTo: click.bottomAnchor, constant: -7),
+        ]
+        if let trailing {
+            trailing.translatesAutoresizingMaskIntoConstraints = false
+            click.addSubview(trailing)
+            cs += [
+                trailing.trailingAnchor.constraint(equalTo: click.trailingAnchor, constant: -6),
+                trailing.centerYAnchor.constraint(equalTo: click.centerYAnchor),
+                trailing.widthAnchor.constraint(equalToConstant: 22),
+                trailing.heightAnchor.constraint(equalToConstant: 22),
+                col.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -4),
+            ]
         } else {
-            let mins = max(0, Int(Date().timeIntervalSince(a.seen)) / 60)
-            statusText = mins == 0 ? "just now" : mins < 60 ? "seen \(mins)m ago" : "seen \(mins / 60)h ago"
+            cs.append(col.trailingAnchor.constraint(lessThanOrEqualTo: click.trailingAnchor, constant: -8))
         }
-        let subLabel = NSTextField(labelWithString: "\(a.harness) · \(statusText)")
-        subLabel.font = .systemFont(ofSize: 10.5)
-        subLabel.textColor = online ? .systemGreen : .secondaryLabelColor
-        subLabel.lineBreakMode = .byTruncatingTail
+        NSLayoutConstraint.activate(cs)
+        return row
+    }
 
-        let infoCol = NSStackView(views: [nameRow, subLabel])
-        if !a.status.isEmpty {
-            let statusLabel = NSTextField(labelWithString: a.status)
-            statusLabel.font = .systemFont(ofSize: 10.5)
-            statusLabel.textColor = .labelColor
-            statusLabel.lineBreakMode = .byTruncatingTail
-            statusLabel.toolTip = a.status
-            infoCol.addArrangedSubview(statusLabel)
-        }
-        infoCol.orientation = .vertical
-        infoCol.alignment = .leading
-        infoCol.spacing = 1
-        infoCol.translatesAutoresizingMaskIntoConstraints = false
+    /// A white symbol on a colored circle: the main room's and the tags' icon.
+    private func roundIcon(_ symbol: String, _ color: NSColor) -> NSView {
+        let v = StyledView(fill: color, radius: 14)
+        let img = NSImageView(image: symbolImage(symbol, size: 12, weight: .semibold) ?? NSImage())
+        img.contentTintColor = .white
+        img.translatesAutoresizingMaskIntoConstraints = false
+        v.addSubview(img)
+        NSLayoutConstraint.activate([img.centerXAnchor.constraint(equalTo: v.centerXAnchor), img.centerYAnchor.constraint(equalTo: v.centerYAnchor)])
+        return v
+    }
 
-        let mentionBtn = iconButton("at", tooltip: "Address @\(a.name) in composer", size: 12, color: .secondaryLabelColor) { [weak self] _ in
-            guard let self, a.messages else { return }
-            self.toggleTarget("@\(a.name)")
-            self.window?.makeFirstResponder(self.composerText)
-        }
-        mentionBtn.isEnabled = a.messages
-
-        let settingsBtn = iconButton("ellipsis.circle", tooltip: "Permissions & details", size: 13.5, color: .secondaryLabelColor) { [weak self] btn in
-            self?.showAgentSettingsPopover(for: a, from: btn)
-        }
-
-        headerClick.addSubview(avatar)
-        headerClick.addSubview(infoCol)
-        headerClick.addSubview(mentionBtn)
-        headerClick.addSubview(settingsBtn)
-
+    /// Lines a header or note up with the rows' icons.
+    private func padded(_ v: NSView) -> NSView {
+        let box = NSView()
+        v.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(v)
         NSLayoutConstraint.activate([
-            avatar.leadingAnchor.constraint(equalTo: headerClick.leadingAnchor),
-            avatar.centerYAnchor.constraint(equalTo: headerClick.centerYAnchor),
-            avatar.widthAnchor.constraint(equalToConstant: 28),
-            avatar.heightAnchor.constraint(equalToConstant: 28),
-
-            infoCol.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 9),
-            infoCol.topAnchor.constraint(equalTo: headerClick.topAnchor),
-            infoCol.bottomAnchor.constraint(equalTo: headerClick.bottomAnchor),
-            infoCol.trailingAnchor.constraint(lessThanOrEqualTo: mentionBtn.leadingAnchor, constant: -4),
-
-            mentionBtn.trailingAnchor.constraint(equalTo: settingsBtn.leadingAnchor, constant: -2),
-            mentionBtn.centerYAnchor.constraint(equalTo: headerClick.centerYAnchor),
-            mentionBtn.widthAnchor.constraint(equalToConstant: 22),
-            mentionBtn.heightAnchor.constraint(equalToConstant: 22),
-
-            settingsBtn.trailingAnchor.constraint(equalTo: headerClick.trailingAnchor),
-            settingsBtn.centerYAnchor.constraint(equalTo: headerClick.centerYAnchor),
-            settingsBtn.widthAnchor.constraint(equalToConstant: 22),
-            settingsBtn.heightAnchor.constraint(equalToConstant: 22),
+            v.topAnchor.constraint(equalTo: box.topAnchor),
+            v.bottomAnchor.constraint(equalTo: box.bottomAnchor),
+            v.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8),
+            v.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -8),
         ])
-
-        root.addArrangedSubview(headerClick)
-
-        // Tags wrap row (+ quick add tag pill)
-        let tagsWrap = WrapView(hSpacing: 5, vSpacing: 4)
-        var tagViews: [NSView] = []
-        for tag in a.tags {
-            let tint = Self.color(for: tag)
-            let pill = PillButton(
-                title: "#\(tag)",
-                fill: tint.withAlphaComponent(0.14),
-                stroke: tint.withAlphaComponent(0.32),
-                textColor: tint,
-                fontSize: 10.5,
-                onRemove: { Hub.shared.setTags(a, tags: a.tags.filter { $0 != tag }) }
-            ) { [weak self] _ in
-                self?.toggleTarget("#\(tag)")
-                self?.window?.makeFirstResponder(self?.composerText)
-            }
-            pill.toolTip = "Click to address #\(tag)"
-            tagViews.append(pill)
-        }
-        let addTag = PillButton(
-            title: a.tags.isEmpty ? "Add tag" : "tag",
-            symbol: "plus",
-            fill: .clear,
-            stroke: .separatorColor.withAlphaComponent(0.55),
-            textColor: .secondaryLabelColor,
-            fontSize: 10
-        ) { [weak self] view in
-            self?.showTagEditorPopover(for: a, from: view)
-        }
-        addTag.toolTip = "Add or edit tags for \(a.name)"
-        tagViews.append(addTag)
-        tagsWrap.setItems(tagViews)
-        root.addArrangedSubview(tagsWrap)
-
-        card.addSubview(root)
-        pin(root, in: card, inset: 9)
-        return card
+        return box
     }
 
     private func machineRow(_ m: Hub.Machine) -> NSView {
         let hub = Hub.shared
         let t = hub.tunnels[m.host]
         let up = m.host.isEmpty || t?.up == true
-        let row = StyledView(fill: .controlBackgroundColor.withAlphaComponent(0.45), stroke: .separatorColor.withAlphaComponent(0.32), radius: 8)
+        let row = NSView()
 
         let dot = StyledView(fill: up ? .systemGreen : .systemOrange, radius: 3.5)
         dot.translatesAutoresizingMaskIntoConstraints = false
@@ -2448,7 +2387,7 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
     }
 
     private func linkingRow(_ host: String) -> NSView {
-        let row = StyledView(fill: .controlBackgroundColor.withAlphaComponent(0.35), stroke: .separatorColor.withAlphaComponent(0.30), radius: 8)
+        let row = NSView()
         let dot = StyledView(fill: .systemOrange, radius: 3.5)
         dot.translatesAutoresizingMaskIntoConstraints = false
         let l = NSTextField(labelWithString: "\(Hub.name(host)) — linking…")
@@ -2472,48 +2411,48 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
 
     // MARK: - Top Filter Bar
 
+    /// The open conversation's name and a line under it, like the web chat's header.
+    private func conversationTitle() -> (String, String) {
+        let inside = Hub.shared.agents.filter { $0.state == .approved }
+        switch filter {
+        case .all:
+            return ("Main room", "Everyone · \(inside.count) agent\(inside.count == 1 ? "" : "s")")
+        case .results:
+            return ("Results", "Tasks and the reports that answered them")
+        case .agent(let name):
+            guard let a = inside.first(where: { $0.name == name }) else { return (name, "not connected") }
+            return (name, ([a.harness, presence(a)] + (a.messages ? [] : ["messages off"]) + a.tags.map { "#" + $0 }).joined(separator: " · "))
+        case .tag(let tag):
+            return ("#\(tag)", inside.filter { $0.tags.contains(tag) }.map(\.name).joined(separator: ", "))
+        }
+    }
+
     private func reloadFilterBar() {
-        let hub = Hub.shared
-        let tags = hub.allTags
-        let resultCount = hub.results().count
-        let key = "\(filter)|\(tags.joined(separator: ","))|\(resultCount)"
+        let resultCount = Hub.shared.results().count
+        let (title, sub) = conversationTitle()
+        let key = "\(filter)|\(title)|\(sub)|\(resultCount)"
         guard key != lastFilterKey else { return }
         lastFilterKey = key
 
         filterStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let t = NSTextField(labelWithString: title)
+        t.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        let s = NSTextField(labelWithString: sub)
+        s.font = .systemFont(ofSize: 11)
+        s.textColor = .secondaryLabelColor
+        let col = NSStackView(views: [t, s])
+        col.orientation = .vertical
+        col.alignment = .leading
+        col.spacing = 0
+        filterStack.addArrangedSubview(col)
+        filterStack.setCustomSpacing(14, after: col)
 
-        func addPill(_ title: String, symbol: String? = nil, active: Bool, accent: NSColor = .controlAccentColor,
-                     removable: Bool = false, action: @escaping () -> Void) {
-            let pill = PillButton(
-                title: title,
-                symbol: symbol,
-                fill: active ? accent : .controlBackgroundColor.withAlphaComponent(0.7),
-                stroke: active ? nil : .separatorColor.withAlphaComponent(0.45),
-                textColor: active ? .white : .labelColor,
-                fontSize: 11.5,
-                bold: active,
-                onRemove: removable ? { [weak self] in self?.setFilter(.all) } : nil
-            ) { _ in action() }
-            filterStack.addArrangedSubview(pill)
-        }
-
-        addPill("All", active: filter == .all) { [weak self] in self?.setFilter(.all) }
-        addPill(resultCount > 0 ? "Results (\(resultCount))" : "Results", symbol: "checkmark.seal.fill",
-                active: filter == .results, accent: .systemGreen) { [weak self] in self?.setFilter(.results) }
-
-        if case .agent(let name) = filter {
-            addPill("@\(name)", active: true, accent: Self.color(for: name), removable: true) { [weak self] in
-                self?.setFilter(.all)
-            }
-        }
-
-        for tag in tags {
-            let active = (filter == .tag(tag))
-            addPill("#\(tag)", active: active, accent: Self.color(for: tag)) { [weak self] in
-                guard let self else { return }
-                self.setFilter(active ? .all : .tag(tag))
-            }
-        }
+        let active = filter == .results
+        filterStack.addArrangedSubview(PillButton(
+            title: resultCount > 0 ? "Results (\(resultCount))" : "Results", symbol: "checkmark.seal.fill",
+            fill: active ? .systemGreen : .clear, stroke: active ? nil : .separatorColor.withAlphaComponent(0.45),
+            textColor: active ? .white : .secondaryLabelColor, fontSize: 11, bold: active
+        ) { [weak self] _ in self?.setFilter(active ? .all : .results) })
     }
 
     private func setFilter(_ newFilter: Filter) {
@@ -2619,7 +2558,7 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
             chatStack.addArrangedSubview(emptyChatView(
                 symbol: "bubble.left.and.bubble.right",
                 title: emptyTitle,
-                subtitle: "Pick a recipient chip below or type @agent, #tag, or @all to send a command."
+                subtitle: "Type below to send a message here, or mention @agent, #tag or @all to reach others."
             ))
             return
         }
@@ -2667,167 +2606,92 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         return box
     }
 
+    /// One message the way the web chat draws it: a small line above (sender → recipients · time · #id), then a borderless
+    /// bubble, the user's own in the accent color on the right, everyone else's in gray on the left.
     private func messageRow(_ m: Hub.Message) -> NSView {
         let isUser = (m.from == "user")
         let row = NSView()
         row.translatesAutoresizingMaskIntoConstraints = false
 
-        let fill: NSColor
-        let stroke: NSColor
-        if isUser {
-            fill = .controlAccentColor.withAlphaComponent(0.15)
-            stroke = .controlAccentColor.withAlphaComponent(0.32)
-        } else if m.kind == "report" {
-            fill = .systemGreen.withAlphaComponent(0.09)
-            stroke = .systemGreen.withAlphaComponent(0.35)
-        } else if m.kind == "file" {
-            fill = .systemBlue.withAlphaComponent(0.09)
-            stroke = .systemBlue.withAlphaComponent(0.32)
-        } else {
-            fill = .controlBackgroundColor
-            stroke = .separatorColor.withAlphaComponent(0.48)
+        func small(_ s: String, _ color: NSColor, _ font: NSFont = .systemFont(ofSize: 11)) -> NSTextField {
+            let l = NSTextField(labelWithString: s)
+            l.font = font
+            l.textColor = color
+            l.lineBreakMode = .byTruncatingTail
+            return l
         }
 
-        let bubble = StyledView(fill: fill, stroke: stroke, radius: 13)
-        bubble.translatesAutoresizingMaskIntoConstraints = false
-
-        let content = NSStackView()
-        content.orientation = .vertical
-        content.alignment = .leading
-        content.spacing = 5
-        content.translatesAutoresizingMaskIntoConstraints = false
-
-        // Header row: sender -> recipients, kind badge, #id · time, reply button
-        var headerViews: [NSView] = []
+        // The line above: sender (click to open their conversation), recipients unless it's just you, kind, time · #id, reply.
+        var meta: [NSView] = []
         if isUser {
-            let you = NSTextField(labelWithString: "You")
-            you.font = .systemFont(ofSize: 12, weight: .semibold)
-            you.textColor = .controlAccentColor
-            headerViews.append(you)
+            meta.append(small("You", .secondaryLabelColor, .systemFont(ofSize: 11, weight: .semibold)))
         } else {
-            let senderBtn = InlineTextButton(title: m.from, color: Self.color(for: m.from), font: .systemFont(ofSize: 12, weight: .semibold)) { [weak self] in
-                self?.toggleTarget("@\(m.from)")
+            let sender = InlineTextButton(title: m.from, color: Self.color(for: m.from), font: .systemFont(ofSize: 11, weight: .semibold)) { [weak self] in
+                self?.setFilter(.agent(m.from))
                 self?.window?.makeFirstResponder(self?.composerText)
             }
-            senderBtn.toolTip = "Click to mention @\(m.from)"
-            headerViews.append(senderBtn)
+            sender.toolTip = "Open the conversation with \(m.from)"
+            meta.append(sender)
         }
-
-        let arrow = NSTextField(labelWithString: "→")
-        arrow.font = .systemFont(ofSize: 11)
-        arrow.textColor = .tertiaryLabelColor
-        headerViews.append(arrow)
-
         let recips = recipientList(m.to)
-        for r in recips.prefix(4) {
-            let isToUser = (r == "user")
-            let label = isToUser ? "You" : "@\(r)"
-            let pillTint: NSColor = isToUser ? .controlAccentColor : Self.color(for: r)
-            headerViews.append(pillBadge(label, fill: pillTint.withAlphaComponent(0.14), textColor: pillTint))
+        if recips != ["user"] {
+            let names = recips.prefix(4).map { $0 == "user" ? "You" : "@\($0)" } + (recips.count > 4 ? ["+\(recips.count - 4)"] : [])
+            meta.append(small("→ " + names.joined(separator: ", "), .secondaryLabelColor))
         }
-        if recips.count > 4 {
-            headerViews.append(pillBadge("+\(recips.count - 4)", fill: .separatorColor.withAlphaComponent(0.25), textColor: .secondaryLabelColor))
-        }
-
         if m.kind == "report" {
-            let title = m.replyTo.map { "✓ Report #\($0)" } ?? "✓ Report"
-            headerViews.append(pillBadge(title, fill: .systemGreen.withAlphaComponent(0.18), textColor: .systemGreen))
+            meta.append(small(m.replyTo.map { "✓ Report #\($0)" } ?? "✓ Report", .systemGreen, .systemFont(ofSize: 11, weight: .semibold)))
         } else if m.kind == "file" {
-            headerViews.append(pillBadge("📎 File", fill: .systemBlue.withAlphaComponent(0.16), textColor: .systemBlue))
+            meta.append(small("📎 File", .systemBlue, .systemFont(ofSize: 11, weight: .semibold)))
         }
-
-        let meta = NSTextField(labelWithString: "#\(m.id) · \(Hub.time(m.time))")
-        meta.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        meta.textColor = .tertiaryLabelColor
-        headerViews.append(meta)
-
-        let replyBtn = iconButton("arrowshape.turn.up.left", tooltip: "Reply to #\(m.id)", size: 11, color: .tertiaryLabelColor) { [weak self] _ in
+        meta.append(small("\(Hub.time(m.time)) · #\(m.id)", .tertiaryLabelColor, .monospacedDigitSystemFont(ofSize: 11, weight: .regular)))
+        meta.append(iconButton("arrowshape.turn.up.left", tooltip: "Reply to #\(m.id)", size: 10, color: .tertiaryLabelColor) { [weak self] _ in
             self?.startReply(to: m)
-        }
-        headerViews.append(replyBtn)
+        })
 
-        let headerRow = WrapView(hSpacing: 5, vSpacing: 3)
-        headerRow.setItems(headerViews)
-        content.addArrangedSubview(headerRow)
+        let column = NSStackView(views: [hStack(meta, spacing: 5)])
+        column.orientation = .vertical
+        column.alignment = isUser ? .trailing : .leading
+        column.spacing = 3
+        column.translatesAutoresizingMaskIntoConstraints = false
 
-        // Optional quoted reply strip
+        // What it answers, one quiet line.
         if let rid = m.replyTo {
-            let quote = StyledView(fill: .labelColor.withAlphaComponent(0.05), stroke: nil, radius: 6)
-            let bar = StyledView(fill: m.kind == "report" ? .systemGreen : .controlAccentColor, radius: 1.5)
-            bar.translatesAutoresizingMaskIntoConstraints = false
-            let snippet: String
-            if let orig = Hub.shared.message(rid) {
-                let firstLine = orig.text.replacingOccurrences(of: "\n", with: " ")
-                let clipped = firstLine.count > 90 ? String(firstLine.prefix(90)) + "…" : firstLine
-                snippet = "↩ #\(rid) \(orig.from == "user" ? "You" : orig.from): \(clipped)"
-            } else {
-                snippet = "↩ Replying to #\(rid)"
-            }
-            let ql = NSTextField(labelWithString: snippet)
-            ql.font = .systemFont(ofSize: 11)
-            ql.textColor = .secondaryLabelColor
-            ql.lineBreakMode = .byTruncatingTail
-            ql.translatesAutoresizingMaskIntoConstraints = false
-            quote.addSubview(bar)
-            quote.addSubview(ql)
-            NSLayoutConstraint.activate([
-                bar.leadingAnchor.constraint(equalTo: quote.leadingAnchor, constant: 6),
-                bar.topAnchor.constraint(equalTo: quote.topAnchor, constant: 4),
-                bar.bottomAnchor.constraint(equalTo: quote.bottomAnchor, constant: -4),
-                bar.widthAnchor.constraint(equalToConstant: 2.5),
-                ql.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 6),
-                ql.trailingAnchor.constraint(equalTo: quote.trailingAnchor, constant: -8),
-                ql.topAnchor.constraint(equalTo: quote.topAnchor, constant: 4),
-                ql.bottomAnchor.constraint(equalTo: quote.bottomAnchor, constant: -4),
-            ])
-            content.addArrangedSubview(quote)
+            let snippet = Hub.shared.message(rid).map { orig in
+                "↩ \(orig.from == "user" ? "You" : orig.from): " + orig.text.replacingOccurrences(of: "\n", with: " ")
+            } ?? "↩ #\(rid)"
+            let q = small(snippet, .tertiaryLabelColor)
+            q.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            column.addArrangedSubview(q)
+            q.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor).isActive = true
         }
 
-        // Full wrapped selectable message body
-        let body = wrapLabel(m.text, 13, .labelColor, selectable: true)
-        content.addArrangedSubview(body)
+        let fill: NSColor = isUser ? .controlAccentColor
+            : m.kind == "report" ? .systemGreen.withAlphaComponent(0.18)
+            : m.kind == "file" ? .systemBlue.withAlphaComponent(0.16)
+            : .labelColor.withAlphaComponent(0.1)
+        let bubble = StyledView(fill: fill, radius: 16)
+        bubble.translatesAutoresizingMaskIntoConstraints = false
+        let body = wrapLabel(m.text, 13.5, isUser ? .white : .labelColor, selectable: true)
+        body.translatesAutoresizingMaskIntoConstraints = false
+        bubble.addSubview(body)
+        column.addArrangedSubview(bubble)
 
-        bubble.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 9),
-            content.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -9),
-            content.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 12),
-            content.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -12),
-            headerRow.widthAnchor.constraint(equalTo: content.widthAnchor),
-            body.widthAnchor.constraint(equalTo: content.widthAnchor),
-        ])
-
-        let maxW = bubble.widthAnchor.constraint(lessThanOrEqualTo: row.widthAnchor, multiplier: 0.78)
+        row.addSubview(column)
+        let maxW = column.widthAnchor.constraint(lessThanOrEqualTo: row.widthAnchor, multiplier: 0.78)
         maxW.priority = .init(999)
-
-        if isUser {
-            row.addSubview(bubble)
-            NSLayoutConstraint.activate([
-                bubble.topAnchor.constraint(equalTo: row.topAnchor),
-                bubble.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-                bubble.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-                bubble.leadingAnchor.constraint(greaterThanOrEqualTo: row.leadingAnchor, constant: 60),
-                maxW,
-            ])
-        } else {
-            let online = Hub.shared.agents.first(where: { $0.name == m.from }).map { $0.waiter != nil || $0.push }
-            let avatar = AvatarView(name: m.from, size: 26, online: online)
-            avatar.translatesAutoresizingMaskIntoConstraints = false
-            row.addSubview(avatar)
-            row.addSubview(bubble)
-            NSLayoutConstraint.activate([
-                avatar.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-                avatar.topAnchor.constraint(equalTo: row.topAnchor, constant: 2),
-                avatar.widthAnchor.constraint(equalToConstant: 26),
-                avatar.heightAnchor.constraint(equalToConstant: 26),
-
-                bubble.topAnchor.constraint(equalTo: row.topAnchor),
-                bubble.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-                bubble.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 9),
-                bubble.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor, constant: -48),
-                maxW,
-            ])
-        }
+        NSLayoutConstraint.activate([
+            body.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 8),
+            body.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -8),
+            body.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 13),
+            body.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -13),
+            bubble.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor),
+            column.topAnchor.constraint(equalTo: row.topAnchor),
+            column.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            isUser ? column.trailingAnchor.constraint(equalTo: row.trailingAnchor) : column.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            isUser ? column.leadingAnchor.constraint(greaterThanOrEqualTo: row.leadingAnchor, constant: 60)
+                   : column.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor, constant: -60),
+            maxW,
+        ])
         return row
     }
 
@@ -2887,113 +2751,18 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
 
     // MARK: - Composer, Mentions & Autocomplete
 
-    private func reloadComposerChips() {
-        let hub = Hub.shared
-        let agents = hub.agents.filter { $0.state == .approved && $0.messages }
-        let tags = hub.allTags
-        let key = "\(Hub.enabled)|\(agents.map { "\($0.name):\($0.waiter != nil || $0.push)" }.joined(separator: ","))|\(tags.joined(separator: ","))|\(selectedTargets.joined(separator: ","))"
-        guard key != lastChipsKey else { return }
-        lastChipsKey = key
-
-        var items: [NSView] = []
-        if Hub.enabled {
-            let allActive = selectedTargets.contains("@all")
-            let allChip = PillButton(
-                title: "@all",
-                symbol: "megaphone.fill",
-                fill: allActive ? .controlAccentColor : .controlBackgroundColor.withAlphaComponent(0.75),
-                stroke: allActive ? nil : .separatorColor.withAlphaComponent(0.5),
-                textColor: allActive ? .white : .labelColor,
-                fontSize: 11,
-                bold: allActive
-            ) { [weak self] _ in
-                self?.toggleTarget("@all")
-                self?.window?.makeFirstResponder(self?.composerText)
-            }
-            allChip.toolTip = "Broadcast to all connected agents"
-            items.append(allChip)
-
-            for a in agents {
-                let tok = "@\(a.name)"
-                let active = selectedTargets.contains(tok)
-                let tint = Self.color(for: a.name)
-                let chip = PillButton(
-                    title: tok,
-                    dotColor: (a.waiter != nil || a.push) ? (active ? .white : .systemGreen) : (active ? .white.withAlphaComponent(0.7) : .tertiaryLabelColor),
-                    fill: active ? tint : .controlBackgroundColor.withAlphaComponent(0.75),
-                    stroke: active ? nil : .separatorColor.withAlphaComponent(0.45),
-                    textColor: active ? .white : .labelColor,
-                    fontSize: 11,
-                    bold: active
-                ) { [weak self] _ in
-                    self?.toggleTarget(tok)
-                    self?.window?.makeFirstResponder(self?.composerText)
-                }
-                items.append(chip)
-            }
-
-            for tag in tags {
-                let tok = "#\(tag)"
-                let active = selectedTargets.contains(tok)
-                let tint = Self.color(for: tag)
-                let chip = PillButton(
-                    title: tok,
-                    fill: active ? tint : tint.withAlphaComponent(0.11),
-                    stroke: active ? nil : tint.withAlphaComponent(0.32),
-                    textColor: active ? .white : tint,
-                    fontSize: 11,
-                    bold: active
-                ) { [weak self] _ in
-                    self?.toggleTarget(tok)
-                    self?.window?.makeFirstResponder(self?.composerText)
-                }
-                items.append(chip)
-            }
-        }
-        chipsWrap.setItems(items)
-    }
-
-    private func toggleTarget(_ token: String) {
-        if token == "@all" {
-            if selectedTargets.contains("@all") {
-                selectedTargets.removeAll { $0 == "@all" }
-            } else {
-                selectedTargets = ["@all"]
-            }
-        } else {
-            selectedTargets.removeAll { $0 == "@all" }
-            if let idx = selectedTargets.firstIndex(of: token) {
-                selectedTargets.remove(at: idx)
-            } else {
-                selectedTargets.append(token)
-            }
-        }
-        lastChipsKey = ""
-        reloadComposerChips()
-        updateComposerMeta()
-    }
-
-    private func selectExclusiveTarget(_ token: String) {
-        selectedTargets = [token]
-        lastChipsKey = ""
-        reloadComposerChips()
-        updateComposerMeta()
-    }
-
+    /// Replies in the conversation the message belongs to: the sender's, or for your own message, where it went
+    /// (several recipients go into the text as mentions).
     private func startReply(to m: Hub.Message) {
         setReplyingTo(m)
-        if m.from != "user" {
-            if Hub.shared.agents.contains(where: { $0.name == m.from && $0.state == .approved && $0.messages }) {
-                selectExclusiveTarget("@\(m.from)")
-            }
-        } else {
-            let recips = recipientList(m.to).map { "@\($0)" }
-            if !recips.isEmpty {
-                selectedTargets = recips
-                lastChipsKey = ""
-                reloadComposerChips()
-                updateComposerMeta()
-            }
+        let to = m.from == "user" ? recipientList(m.to) : [m.from]
+        if to == [Hub.room.name] {
+            setFilter(.all)
+        } else if to.count == 1, Hub.shared.agents.contains(where: { $0.name == to[0] && $0.state == .approved }) {
+            setFilter(.agent(to[0]))
+        } else if !to.isEmpty, composerText.string.isEmpty {
+            composerText.string = to.map { "@\($0) " }.joined()
+            updateComposerMeta()
         }
         window?.makeFirstResponder(composerText)
     }
@@ -3048,12 +2817,14 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
             body = String(body[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        var targets = selectedTargets
-        for t in inlineValid where !targets.contains(t) { targets.append(t) }
-
+        // Mentions pick the recipients; without any, the open conversation does.
+        var targets = inlineValid
         var implicit = false
         if targets.isEmpty && inlineUnknown.isEmpty {
             switch filter {
+            case .all:
+                targets = ["@all"]
+                implicit = true
             case .agent(let name) where knownAgents.contains(name):
                 targets = ["@\(name)"]
                 implicit = true
@@ -3077,18 +2848,30 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         } else if !parsed.unknown.isEmpty && resolved.isEmpty {
             resolvedLabel.stringValue = "No matching agent for \(parsed.unknown.joined(separator: ", "))"
             resolvedLabel.textColor = .systemOrange
+        } else if parsed.implicitChannel && !resolved.isEmpty {
+            resolvedLabel.stringValue = ""  // the open conversation, which the placeholder names
         } else if !resolved.isEmpty {
             let names = resolved.map(\.name).joined(separator: ", ")
-            let suffix = parsed.implicitChannel ? " (active filter)" : (!parsed.unknown.isEmpty ? " · ignored \(parsed.unknown.joined(separator: ", "))" : "")
+            let suffix = !parsed.unknown.isEmpty ? " · ignored \(parsed.unknown.joined(separator: ", "))" : ""
             resolvedLabel.stringValue = "Sending to: \(names)\(suffix)"
             resolvedLabel.textColor = parsed.unknown.isEmpty ? .secondaryLabelColor : .systemOrange
         } else if !parsed.targets.isEmpty {
-            resolvedLabel.stringValue = "No agent accepting messages matches \(parsed.targets.joined(separator: ", "))"
+            resolvedLabel.stringValue = parsed.targets == ["@all"] ? "No agent is accepting messages" : "No agent accepting messages matches \(parsed.targets.joined(separator: ", "))"
             resolvedLabel.textColor = .systemOrange
         } else {
-            resolvedLabel.stringValue = "Select a recipient chip above or type @agent, #tag, or @all"
+            resolvedLabel.stringValue = "Mention @agent, #tag or @all to send from here"
             resolvedLabel.textColor = .tertiaryLabelColor
         }
+        resolvedLabel.isHidden = resolvedLabel.stringValue.isEmpty
+
+        let placeholder: String
+        switch filter {
+        case .all: placeholder = "Message everyone"
+        case .agent(let name): placeholder = "Message \(name)"
+        case .tag(let tag): placeholder = "Message #\(tag)"
+        case .results: placeholder = "Message @agent, #tag or @all"
+        }
+        if composerText.placeholder != placeholder { composerText.placeholder = placeholder; composerText.needsDisplay = true }
 
         let canSend = Hub.enabled && !resolved.isEmpty && !parsed.body.isEmpty
         sendButton.isEnabled = canSend
@@ -3495,6 +3278,11 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         let fileSwitch = ActionSwitch(on: a.files) { hub.set(a, files: $0) }
         stack.addArrangedSubview(toggleRow("Accept Messages", control: msgSwitch))
         stack.addArrangedSubview(toggleRow("Allow File Sharing", control: fileSwitch))
+        let editTags = PillButton(title: "Edit…", fill: .clear, stroke: .separatorColor.withAlphaComponent(0.55), textColor: .secondaryLabelColor, fontSize: 11) { [weak self] _ in
+            self?.activePopover?.close()
+            self?.showTagEditorPopover(for: a, from: button)
+        }
+        stack.addArrangedSubview(toggleRow(a.tags.isEmpty ? "Tags: none" : "Tags: " + a.tags.map { "#" + $0 }.joined(separator: " "), control: editTags))
 
         stack.addArrangedSubview(hairline())
 
@@ -3508,7 +3296,7 @@ final class AgentsWindow: NSWindowController, NSWindowDelegate, NSSplitViewDeleg
         root.addSubview(stack)
         pin(stack, in: root, inset: 13)
 
-        showPopover(content: root, size: NSSize(width: 280, height: a.folder.isEmpty ? 195 : 235), from: button, preferredEdge: .maxX)
+        showPopover(content: root, size: NSSize(width: 280, height: a.folder.isEmpty ? 230 : 270), from: button, preferredEdge: .maxX)
     }
 
     private func toggleRow(_ title: String, control: NSView) -> NSView {
