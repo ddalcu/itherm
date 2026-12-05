@@ -23,6 +23,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # rtool, built by bundle.sh into the app for Fleet to install on other machines.
+      - uses: actions/checkout@v4
+        with:
+          repository: ddalcu/rtool
+          path: rtool
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+
       - name: Import signing certificate
         env:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
@@ -63,8 +73,10 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           SIGN_IDENTITY: "Developer ID Application: David Dalcu (${{ secrets.APPLE_TEAM_ID }})"
+          RTOOL: rtool
         run: |
           ./bundle.sh
+          test -x build/iTherm.app/Contents/Resources/rtool/linux-x86_64/rtool
           codesign --verify --deep --strict --verbose=2 build/iTherm.app
           ditto -c -k --keepParent build/iTherm.app iTherm-app.zip
 

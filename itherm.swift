@@ -9,7 +9,7 @@
 // temperature and load, ANE load, memory and its bandwidth, and network. Settings can ramp the fans up
 // before the chip throttles.
 //
-// Build: swiftc -O itherm.swift hub.swift record.swift player.swift -o build/itherm    (or ./bundle.sh for build/iTherm.app)
+// Build: swiftc -O itherm.swift hub.swift fleet.swift -o build/itherm    (or ./bundle.sh for build/iTherm.app)
 // Keys:  ⌘T new tab   ⌘W close tab   ⌘1-9 / ⌘⇧[ ⌘⇧] switch tabs   ⌘C copy   ⌘V paste   ⌘A select all
 //        ⌘D split beside   ⌘⇧D split below   ⌃⌘S show/hide machines   ⌘, settings   ⌘Q quit
 // Mouse: drag to select (double-click: word, triple-click: line), wheel scrolls back, click a pane to focus
@@ -19,17 +19,17 @@
 //        Hover the CPU, GPU or MEM bar for the processes using the most of it. Click the network icon at the left
 //        for the ports your programs are listening on, each with a button to kill its process, and the disk icon
 //        beside it for a chart of what fills the disk.
-// Machines: the sidebar lists this Mac and the ssh machines you have tabs on, each with its tabs under it; new tabs and
-//        splits open on the selected one. Its + connects: a new user@host:port (saved unless unticked), a saved or recent
-//        connection, or a host from ~/.ssh/config. Dots: a ring while printing, green finished out of
-//        sight, yellow rang the bell (or sent a notification) out of sight. Quitting saves the windows, tabs and folders.
+// Machines: the sidebar lists this Mac and the ssh machines you have tabs on, each with its tabs under it, grouped in a
+//        color of its own; the tab bar shows every machine's tabs in that order, each over its machine's color. New tabs
+//        and splits open on the selected one. Its + connects: a new user@host:port (saved unless unticked), a saved or recent
+//        connection (Edit, or right-click a saved machine, to change one), or a host from ~/.ssh/config. Dots: a ring
+//        while printing, green finished out of sight, yellow rang the bell (or sent a notification) out of sight.
+//        Quitting saves the windows, tabs and folders.
 // Web:   right-click a tab, Share on Web…, to watch and type in it from a phone's browser on the same network, behind a
 //        password. Shared tabs carry an antenna; the page shows only those.
-// Agents: Window ▸ Agents (⌃⌘A), once on in Settings: a hub where coding agents here and on linked ssh machines message each
-//        other and share files (hub.swift).
-// Record: Record ▸ Start Recording (⌃⌘R) records the screen to ~/Movies, with the system audio and the microphone if ticked
-//        (record.swift). A stop button sits in the menu bar while it records.
-// Music: Window ▸ Music Player (⌃⌘P), a playlist and player for mp3 and wav files, which also open from Finder (player.swift).
+// Fleet:  Window ▸ Fleet (⌃⌘F): the machines agents work on through rtool, what each is doing, and Add Machine (fleet.swift).
+// Agents: Window ▸ Messages (⌃⌘A, Fleet's other view), once on in Settings: a hub where coding agents here and on Fleet's
+//        machines message each other and the user, through rtool's log on each machine (hub.swift).
 import AppKit
 import CryptoKit
 import IOKit
@@ -199,6 +199,7 @@ final class Term {
     var title: String, titled = false  // titled: a program set it (OSC 0/2)
     var onChange: (Term) -> Void = { _ in }, onExit: (Term) -> Void = { _ in }
     var onBell: (Term, String?) -> Void = { _, _ in }  // BEL, or a notification's text (OSC 9, OSC 777)
+    var agent = "", agentSince = Date.distantPast  // the hub agent ("name@host") that said it runs here (rtool join), and when
     var mark = Mark.idle  // set while out of sight (working, then done; or needs), cleared once seen
     private(set) var active = 0.0  // when it last printed on its own
     private var poked = CACurrentMediaTime() + 2  // when we last sent it input or resized it; startup output (prompt, banner) isn't work either
@@ -220,7 +221,7 @@ final class Term {
 
     /// A login shell in cwd (nil: home), or with ssh set ([user@]host[:port], or a Host from ~/.ssh/config) a shell there.
     /// The ssh connections to one machine share the first one's (ControlMaster), so later tabs open at once, without logging in again.
-    init(cols: Int, rows: Int, cwd: String? = nil, ssh: String = "") {
+    init(cols: Int, rows: Int, cwd: String? = nil, ssh: String = "", command: String = "") {
         self.cols = cols; self.rows = rows; bot = rows - 1
         g = Array(repeating: Array(repeating: Cell(), count: cols), count: rows); other = g
         let shell = String(cString: getenv("SHELL") ?? getpwuid(getuid())?.pointee.pw_shell ?? strdup("/bin/zsh"))
@@ -229,7 +230,9 @@ final class Term {
         let args = ssh.isEmpty ? ["-" + title]  // "-zsh" = login shell
             : ["sh", "-c", "ssh -o ControlMaster=auto -o ControlPath='~/.ssh/itherm-%C' -o ControlPersist=60 \"$@\"; "
                 + "[ $? = 255 ] && printf '\\r\\n[connection closed: press Return] ' && read _", "sh"]
+                + (command.isEmpty ? [] : ["-t"])
                 + (ssh.contains(":") ? ["ssh://" + ssh] : ssh.split(separator: " ").map(String.init))  // ssh takes a port only in its URI form
+                + (command.isEmpty ? [] : [command])
         // everything the child needs is prepared before fork; it only chdirs and execs
         let path = strdup(ssh.isEmpty ? shell : "/bin/sh"), argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
         let dir = strdup(cwd ?? ProcessInfo.processInfo.environment["HOME"] ?? "/")
@@ -264,6 +267,12 @@ final class Term {
     func hangup() { outSrc?.cancel(); src.cancel(); kill(pid, SIGHUP) }
 
     func send(_ s: String) { send(Array(s.utf8)) }
+
+    /// Types text in as a paste, then Return: how the hub hands an agent in this terminal its messages.
+    func type(_ text: String) {
+        send(bracketed ? "\u{1b}[200~" + text + "\u{1b}[201~" : text)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.send("\r") }  // once the paste has landed
+    }
 
     func send(_ b: [UInt8]) { poked = CACurrentMediaTime(); out += b; flush() }
 
@@ -537,6 +546,7 @@ final class Term {
         let arg = s[semi...].dropFirst()  // a "?" asks for the current value, which we don't answer
         switch n {
         case 0, 2: title = String(arg); titled = true
+        case 1337 where arg.hasPrefix("rtool-agent="): agent = String(arg.dropFirst(12)); agentSince = Date()  // rtool join
         case 9 where arg.range(of: #"^\d+(;|$)"#, options: .regularExpression) == nil: onBell(self, String(arg))  // not ConEmu's 9;4 progress and kin
         case 777:  // 777 ; notify ; title ; body
             let p = arg.split(separator: ";", maxSplits: 2, omittingEmptySubsequences: false)
@@ -1122,7 +1132,9 @@ final class TermView: NSView, NSWindowDelegate {
     let pad: CGFloat = 4
     var tabH: CGFloat { ch + 8 }
     private var tabsX: CGFloat { sideW + tabH }  // the tabs start after the sidebar and its show/hide button, a square at the tab bar's left
-    private var tabW: CGFloat { (bounds.width - tabsX - tabH) / CGFloat(max(tabs.count, 1)) }  // a square at the right end holds the + button
+    private var tabW: CGFloat { (bounds.width - tabsX - tabH) / CGFloat(max(barTabs.count, 1)) }  // a square at the right end holds the + button
+    private var barTabs: [Tab] { machines.flatMap { spaces[$0]?.tabs ?? [] } }  // the tab bar's: every machine's, in the sidebar's order
+    private var barActive: Int { tabs.indices.contains(active) ? barTabs.firstIndex { $0 === tabs[active] } ?? 0 : 0 }
     var cur: Term? { tabs.indices.contains(active) ? tabs[active].focus : nil }
     private var buffers: [Buffer] = []  // one on screen, one or two being drawn or still being read by macOS
     private var glyphs: [UInt64: (CTFont, CGGlyph)] = [:]  // (char, bold, italic) -> the font and glyph to draw it with
@@ -1190,7 +1202,7 @@ final class TermView: NSView, NSWindowDelegate {
         let dim = color(theme.dim)
         for (name, pt) in [("network", size), ("internaldrive", size), ("desktopcomputer", size - 1), ("server.rack", size - 1),
                            ("plus", size - 2), ("chevron.down", size - 3), ("chevron.right", size - 3), ("xmark", size - 4), ("sidebar.left", size),
-                           ("square.split.2x1", size - 3), ("square.split.1x2", size - 3)] {
+                           ("square.split.2x1", size - 3), ("square.split.1x2", size - 3), ("sparkles", size - 3)] {
             symbols[name] = NSImage(systemSymbolName: name, accessibilityDescription: name)!
                 .withSymbolConfiguration(.init(pointSize: pt, weight: .medium).applying(.init(paletteColors: [dim])))!
         }
@@ -1303,7 +1315,7 @@ final class TermView: NSView, NSWindowDelegate {
     func windowWillClose(_ n: Notification) {
         for tab in allTabs { for t in tab.layout.terms { t.hangup() } }
         TermView.all.removeAll { $0 === self }
-        if TermView.all.isEmpty, !NSApp.windows.contains(where: { $0.isVisible && $0.windowController is Player }) { NSApp.terminate(nil) }
+        if TermView.all.isEmpty { NSApp.terminate(nil) }
     }
 
     @objc func newTab(_ sender: Any? = nil) { adopt(Tab(.leaf(spawn(near: cur)), machine)) }
@@ -1319,6 +1331,15 @@ final class TermView: NSView, NSWindowDelegate {
     func adopt(_ tab: Tab) {
         for t in tab.layout.terms { wire(t) }
         changing { machine = tab.machine; tabs.append(tab); active = tabs.count - 1 }
+    }
+
+    /// Runs command in a new tab: on this Mac typed into a shell (so it's there to read and answer); on an ssh machine as
+    /// ssh's remote command.
+    func run(_ command: String, on m: String = "") {
+        changing { machine = m }
+        if m.isEmpty { newTab(); cur?.send(command + "\r"); return }
+        let (cols, rows) = grid(area)
+        adopt(Tab(.leaf(Term(cols: cols, rows: rows, ssh: m, command: command)), m))
     }
 
     /// Shows machine m's tabs, or opens one there if it has none.
@@ -1368,18 +1389,18 @@ final class TermView: NSView, NSWindowDelegate {
     }
 
     @objc func closeTab(_ sender: Any?) { if !tabs.isEmpty { close(tabs[active]) } }
-    @objc func prevTab(_ sender: Any?) { select(active - 1) }
-    @objc func nextTab(_ sender: Any?) { select(active + 1) }
+    @objc func prevTab(_ sender: Any?) { select(barActive - 1) }
+    @objc func nextTab(_ sender: Any?) { select(barActive + 1) }
 
     @objc func closeTabItem(_ item: NSMenuItem) { if let tab = item.representedObject as? Tab { close(tab) } }
     @objc func closeOtherTabs(_ item: NSMenuItem) { for tab in tabs where tab !== item.representedObject as? Tab { close(tab) } }
 
-    private func tabAt(_ x: CGFloat) -> Int { min(max(Int((x - tabsX) / tabW), 0), tabs.count - 1) }
+    private func tabAt(_ x: CGFloat) -> Int { min(max(Int((x - tabsX) / tabW), 0), barTabs.count - 1) }
 
     /// Tab i's buttons, right to left: its ×, then on the active tab split below and split beside, which split its focused pane.
     private func tabButtons(_ i: Int) -> [CGRect] {
         let maxX = tabsX + CGFloat(i + 1) * tabW
-        return (0..<(i == active ? 3 : 1)).map { CGRect(x: maxX - 24 - CGFloat($0) * 20, y: 0, width: 18, height: tabH) }
+        return (0..<(i == barActive ? 3 : 1)).map { CGRect(x: maxX - 24 - CGFloat($0) * 20, y: 0, width: 18, height: tabH) }
     }
 
     /// Asks before something running gets hung up.
@@ -1420,7 +1441,13 @@ final class TermView: NSView, NSWindowDelegate {
         if wasShown, window?.isKeyWindow == true { cur?.focused(true) }
     }
 
-    func select(_ i: Int) { changing { active = (i + tabs.count) % tabs.count } }
+    /// Shows the tab bar's i-th tab (wrapping around), on whichever machine it is.
+    func select(_ i: Int) {
+        let all = barTabs
+        guard !all.isEmpty else { return }
+        let tab = all[(i % all.count + all.count) % all.count]
+        changing { machine = tab.machine; active = tabs.firstIndex { $0 === tab }! }
+    }
 
     @objc func toggleMachines(_ sender: Any?) {
         UserDefaults.standard.set(Prefs.sidebar, forKey: "hideSidebar")
@@ -1456,8 +1483,10 @@ final class TermView: NSView, NSWindowDelegate {
         case .header: if !right { addMenu(e) }
         case .machine(let m) where right:
             guard !m.isEmpty else { return }
-            popUp([Prefs.saved.contains(m) ? ("Forget Connection", #selector(forget)) : ("Save Connection", #selector(save)),
-                   ("Close Its Tabs", #selector(closeMachine))], m, e)
+            popUp((Prefs.saved.contains(m) ? [("Edit Connection…", #selector(connection)), ("Forget Connection", #selector(forget))]
+                                           : [("Save Connection", #selector(save))])
+                  + [Fleet.shared.machine(at: m) == nil ? ("Let Agents Work Here…", #selector(addToFleet)) : ("Stop Agents Working Here…", #selector(removeFromFleet)),
+                     ("Close Its Tabs", #selector(closeMachine))], m, e)
         case .machine(let m):
             let b = buttons(hit.rect)
             if b.chevron.contains(q) { if collapsed.remove(m) == nil { collapsed.insert(m) }; needsDisplay = true }
@@ -1468,10 +1497,18 @@ final class TermView: NSView, NSWindowDelegate {
         }
     }
 
-    /// New Connection…, then the saved connections, the recent ones and the hosts in ~/.ssh/config. Hold ⌥ to forget one.
+    /// New Connection…, then the machines agents work on (Fleet's), the saved connections (and Edit, to change one), the
+    /// recent ones and the hosts in ~/.ssh/config. Hold ⌥ to forget one.
     private func addMenu(_ e: NSEvent) {
         let m = NSMenu(), saved = Prefs.saved, recents = Prefs.recents.filter { !saved.contains($0) }
-        m.addItem(withTitle: "New Connection…", action: #selector(newConnection), keyEquivalent: "").target = self
+        m.addItem(withTitle: "New Connection…", action: #selector(connection), keyEquivalent: "").target = self
+        m.addItem(.separator())
+        m.addItem(.sectionHeader(title: "Agents Work On"))
+        for f in Fleet.shared.machines {
+            let go = m.addItem(withTitle: f.name, action: #selector(connect), keyEquivalent: "")
+            go.target = self; go.representedObject = f.dest.replacingOccurrences(of: "ssh://", with: ""); go.toolTip = f.dest
+        }
+        m.addItem(withTitle: "Show Fleet", action: #selector(Fleet.showWindow), keyEquivalent: "").target = Fleet.shared
         for (title, hosts, forgettable) in [("Saved", saved, true), ("Recent", recents, true),
                                             ("~/.ssh/config", sshHosts().filter { !saved.contains($0) && !recents.contains($0) }, false)] where !hosts.isEmpty {
             m.addItem(.separator())
@@ -1483,6 +1520,10 @@ final class TermView: NSView, NSWindowDelegate {
                 let drop = m.addItem(withTitle: "Forget \(h)", action: #selector(forget), keyEquivalent: "")
                 drop.target = self; drop.representedObject = h; drop.keyEquivalentModifierMask = .option; drop.isAlternate = true
             }
+            guard title == "Saved" else { continue }
+            let edit = NSMenu()
+            for h in hosts { edit.addItem(withTitle: h, action: #selector(connection), keyEquivalent: "").target = self; edit.items.last!.representedObject = h }
+            m.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
         }
         NSMenu.popUpContextMenu(m, with: e, for: self)
     }
@@ -1499,31 +1540,49 @@ final class TermView: NSView, NSWindowDelegate {
         for key in ["saved", "recents"] { UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: key) ?? []).filter { $0 != m }, forKey: key) }
     }
 
-    /// User, host and port, saved for next time unless unticked.
-    @objc private func newConnection(_ item: NSMenuItem) {
+    /// User, host and port: a new connection, saved for next time unless unticked; or, for the saved one the item names, its
+    /// changes, saved in its place.
+    @objc private func connection(_ item: NSMenuItem) {
+        let old = item.representedObject as? String
         let user = NSTextField(), host = NSTextField(), port = NSTextField(), keep = NSButton(checkboxWithTitle: "Save in the + menu", target: nil, action: nil)
+        let agents = NSButton(checkboxWithTitle: "Let agents work here (installs rtool, in Fleet)", target: nil, action: nil)
         user.placeholderString = NSUserName(); host.placeholderString = "address, or a Host from ~/.ssh/config"; port.placeholderString = "22"
         keep.state = .on
+        if var rest = old.map({ Substring($0) }) {  // [user@]host[:port]
+            if let at = rest.lastIndex(of: "@") { user.stringValue = String(rest[..<at]); rest = rest[rest.index(after: at)...] }
+            if let c = rest.lastIndex(of: ":"), Int(rest[rest.index(after: c)...]) != nil { port.stringValue = String(rest[rest.index(after: c)...]); rest = rest[..<c] }
+            host.stringValue = String(rest)
+        }
         for f in [user, host, port] { f.widthAnchor.constraint(equalToConstant: 260).isActive = true }
         let grid = NSGridView(views: [[NSTextField(labelWithString: "User:"), user], [NSTextField(labelWithString: "Host:"), host],
-                                      [NSTextField(labelWithString: "Port:"), port], [NSGridCell.emptyContentView, keep]])
+                                      [NSTextField(labelWithString: "Port:"), port]]
+                                      + (old == nil ? [[NSGridCell.emptyContentView, keep], [NSGridCell.emptyContentView, agents]] : []))
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .lastBaseline
         grid.frame.size = grid.fittingSize
         let a = NSAlert()
-        a.messageText = "New SSH Connection"
+        a.messageText = old == nil ? "New SSH Connection" : "Edit SSH Connection"
         a.accessoryView = grid
-        a.addButton(withTitle: "Connect"); a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: old == nil ? "Connect" : "Save"); a.addButton(withTitle: "Cancel")
         a.window.initialFirstResponder = host
         a.beginSheetModal(for: window!) { [weak self] r in
             func value(_ f: NSTextField) -> String { f.stringValue.filter { !$0.isWhitespace } }
             let h = value(host), u = value(user), p = Int(value(port)).map { $0 == 22 ? "" : ":\($0)" } ?? ""
             guard r == .alertFirstButtonReturn, !h.isEmpty else { return }
             let m = (u.isEmpty ? "" : u + "@") + h + p
+            if let old {  // in its place on the saved list; its old name off the recent one
+                UserDefaults.standard.set(Prefs.saved.compactMap { $0 == old ? m : $0 == m ? nil : $0 }, forKey: "saved")
+                UserDefaults.standard.set(Prefs.recents.filter { $0 != old }, forKey: "recents")
+                return
+            }
             if keep.state == .on, !Prefs.saved.contains(m) { UserDefaults.standard.set(Prefs.saved + [m], forKey: "saved") }
             self?.show(m)
+            if agents.state == .on, Fleet.shared.machine(at: m) == nil { Fleet.shared.add(m, ask: false) }
         }
     }
+
+    @objc private func addToFleet(_ item: NSMenuItem) { Fleet.shared.add(item.representedObject as! String, ask: true) }
+    @objc private func removeFromFleet(_ item: NSMenuItem) { Fleet.shared.forget(at: item.representedObject as! String); needsDisplay = true }
 
     @objc private func closeMachine(_ item: NSMenuItem) {
         let m = item.representedObject as! String, tabs = spaces[m]?.tabs ?? []
@@ -1538,7 +1597,7 @@ final class TermView: NSView, NSWindowDelegate {
         guard let t = cur else { return }
         let m = e.modifierFlags
         if m.contains(.command) {  // the other ⌘ shortcuts live in the menu bar
-            if let n = Int(e.charactersIgnoringModifiers ?? ""), (1...tabs.count).contains(n) { select(n - 1) }
+            if let n = Int(e.charactersIgnoringModifiers ?? ""), (1...barTabs.count).contains(n) { select(n - 1) }
             return
         }
         let ss3 = t.appCursor ? "\u{1b}O" : "\u{1b}["
@@ -1687,7 +1746,7 @@ final class TermView: NSView, NSWindowDelegate {
             if p.x >= bounds.width - tabH { newTab(); return }
             let i = tabAt(p.x)
             switch tabButtons(i).firstIndex(where: { p.x >= $0.minX - 2 }) {
-            case 0: confirmClose(tabs[i])
+            case 0: confirmClose(barTabs[i])
             case 1: split(columns: false)
             case 2: split(columns: true)
             default: select(i); draggingTab = true
@@ -1703,9 +1762,11 @@ final class TermView: NSView, NSWindowDelegate {
     }
 
     override func mouseDragged(with e: NSEvent) {
-        if draggingTab {  // move the active tab to the slot under the mouse
-            let i = tabAt(convert(e.locationInWindow, from: nil).x)
-            if i != active { let tab = tabs.remove(at: active); tabs.insert(tab, at: i); active = i; needsDisplay = true }
+        if draggingTab {  // move the active tab to the slot under the mouse, among its machine's tabs
+            let over = barTabs[tabAt(convert(e.locationInWindow, from: nil).x)]
+            if over.machine == machine, let i = tabs.firstIndex(where: { $0 === over }), i != active {
+                let tab = tabs.remove(at: active); tabs.insert(tab, at: i); active = i; needsDisplay = true
+            }
             return
         }
         if let path = dragDivider {
@@ -1727,7 +1788,7 @@ final class TermView: NSView, NSWindowDelegate {
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil), onTab = bounds.height - p.y < tabH && !tabs.isEmpty
         if p.x < sideW { sidebarClick(CGPoint(x: p.x, y: bounds.height - p.y), e, right: true); return }
-        if onTab { if p.x >= tabsX { tabMenu(tabs[tabAt(p.x)], e) }; return }
+        if onTab { if p.x >= tabsX { tabMenu(barTabs[tabAt(p.x)], e) }; return }
         if let t = pane(at: p) { focus(t) }
         if report(e, 2) { return }
         popUp([("Split Vertically", #selector(splitVertically)), ("Split Horizontally", #selector(splitHorizontally))], nil, e)
@@ -1850,18 +1911,32 @@ final class TermView: NSView, NSWindowDelegate {
         }).joined(separator: "\n")
     }
 
-    /// The sidebar's show/hide button, then each tab: its number, its name, its dot and its ×; the active one on a rounded tab, the others
-    /// split by thin lines. A + for a new tab at the right end.
+    /// A color for each machine with tabs, shared by its sidebar group and its tabs: this Mac's first, the others' picked
+    /// by name (so it stays put as machines come and go), moving on to the next color unused yet when two would share one.
+    private var tints: [String: UInt32] {
+        let palette = [4, 6, 3, 2, 5, 1].map { theme.ansi[$0] }
+        var out: [String: UInt32] = [:], used = Set<Int>()
+        for m in machines {
+            var i = m.isEmpty ? 0 : Int(m.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 } % UInt32(palette.count))
+            while used.contains(i), used.count < palette.count { i = (i + 1) % palette.count }
+            used.insert(i); out[m] = palette[i]
+        }
+        return out
+    }
+
+    /// The sidebar's show/hide button, then every machine's tabs: its number, its name, its dot and its ×, over a line in its
+    /// machine's color; the one shown on a rounded tab tinted that color, the others split by thin lines. A + for a new tab at the right end.
     private func drawTabs(_ c: CGContext) {
         fill(c, sideW, 0, bounds.width - sideW, tabH, theme.bar)
         icon(c, "sidebar.left", CGRect(x: sideW, y: 0, width: tabH, height: tabH))
         icon(c, "plus", CGRect(x: bounds.width - tabH, y: 0, width: tabH, height: tabH))
-        let tw = tabW
-        for (i, tab) in tabs.enumerated() {
-            let r = CGRect(x: tabsX + CGFloat(i) * tw, y: 0, width: tw, height: tabH), on = i == active, mid = r.midY
-            if on { pill(c, r.insetBy(dx: 3, dy: 3), 6, theme.tab) }
-            else if i + 1 < tabs.count, i + 1 != active { fill(c, r.maxX - 1, 7, 1, tabH - 14, theme.tab) }
-            let x = r.minX + 12 + label(c, "\(i + 1)", r.minX + 12, mid, uiSmall, theme.dim, 24) + 8
+        let tw = tabW, all = barTabs, shown = barActive, tints = tints
+        for (i, tab) in all.enumerated() {
+            let r = CGRect(x: tabsX + CGFloat(i) * tw, y: 0, width: tw, height: tabH), on = i == shown, mid = r.midY, tint = tints[tab.machine] ?? theme.dim
+            if on { pill(c, r.insetBy(dx: 3, dy: 3), 6, mix(theme.tab, tint, 0.14)) }
+            else if i + 1 < all.count, i + 1 != shown { fill(c, r.maxX - 1, 7, 1, tabH - 14, theme.tab) }
+            pill(c, CGRect(x: r.minX + 10, y: tabH - 4, width: r.width - 20, height: 2), 1, on ? tint : mix(theme.bar, tint, 0.5))
+            let x = r.minX + 12 + label(c, "\(i + 1)", r.minX + 12, mid, uiSmall, on ? tint : mix(theme.dim, tint, 0.5), 24) + 8
             let buttons = tabButtons(i)
             var right = buttons.last!.minX - 4
             if tab.dot != .idle { drawMark(c, tab.dot, right - 5, mid); right -= 16 }
@@ -1874,9 +1949,16 @@ final class TermView: NSView, NSWindowDelegate {
     /// Machines and +; each machine with its icon, +, dot and chevron; under it its tabs, each with a letter, its name, git
     /// branch and dot. The tab on screen sits on a rounded highlight.
     private func drawSidebar(_ c: CGContext) {
-        let w = sideW - 1, palette = [6, 3, 4, 2, 5, 1].map { theme.ansi[$0] }
+        let w = sideW - 1, tints = tints, rows = sideRows()
         fill(c, 0, 0, w, bounds.height - tabH, theme.bar)
-        for (row, r) in sideRows() where r.minY < bounds.height - tabH {
+        // Each machine's group, its row and its tabs', on a faint wash of its color.
+        for (k, (row, r)) in rows.enumerated() {
+            guard case .machine(let m) = row, let tint = tints[m] else { continue }
+            let end = rows[(k + 1)...].first { if case .tab = $0.row { return false }; return true }?.rect.minY ?? rows.last!.rect.maxY
+            let group = CGRect(x: 4, y: r.minY + 2, width: w - 8, height: end - r.minY - 4)
+            pill(c, group, 8, mix(theme.bar, tint, 0.07))
+        }
+        for (row, r) in rows where r.minY < bounds.height - tabH {
             let mid = r.midY
             switch row {
             case .header:
@@ -1888,13 +1970,15 @@ final class TermView: NSView, NSWindowDelegate {
                 icon(c, "plus", b.plus)
                 drawMark(c, spaces[m]?.tabs.map(\.dot).max() ?? .idle, b.plus.maxX + 6, mid)
                 icon(c, collapsed.contains(m) ? "chevron.right" : "chevron.down", b.chevron)
-                label(c, m.isEmpty ? "This Mac" : m, 38, mid, ui, theme.dim, b.plus.minX - 42)
+                let agents = !m.isEmpty && Fleet.shared.machine(at: m) != nil  // in Fleet: agents work here
+                let lw = label(c, m.isEmpty ? "This Mac" : m, 38, mid, ui, mix(theme.dim, tints[m] ?? theme.dim, 0.6), b.plus.minX - 42 - (agents ? 20 : 0))
+                if agents { icon(c, "sparkles", CGRect(x: 38 + lw + 2, y: r.minY, width: 18, height: r.height)) }
             case .tab(let tab):
-                let on = tab.machine == machine && tab === tabs[active], name = tab.name
-                if on { pill(c, r.insetBy(dx: 6, dy: 2), 7, theme.tab) }
+                let on = tab.machine == machine && tab === tabs[active], name = tab.name, tint = tints[tab.machine] ?? theme.dim
+                if on { pill(c, r.insetBy(dx: 8, dy: 2), 7, mix(theme.tab, tint, 0.14)) }
                 let side = r.height - 14, badge = CGRect(x: 14, y: mid - side / 2, width: side, height: side)
                 let letter = name.first.map { String($0).uppercased() } ?? "?"
-                pill(c, badge, 4, palette[Int(letter.unicodeScalars.first!.value) % palette.count])
+                pill(c, badge, 4, tint)
                 let lw = label(c, letter, 0, mid, uiBadge, 0xffffff, side, measure: true)
                 label(c, letter, badge.midX - lw / 2, mid, uiBadge, 0xffffff, side)
                 var right = w - 14
@@ -2963,8 +3047,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let fanCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let boldCheck = NSButton(checkboxWithTitle: "Bold text in the bright colors", target: nil, action: nil)
     private let metaCheck = NSButton(checkboxWithTitle: "Option is Meta (sends Esc + the key)", target: nil, action: nil)
-    private let hubCheck = NSButton(checkboxWithTitle: "Hub for coding agents to message each other (Window ▸ Agents)", target: nil, action: nil)
-    private let joinCheck = NSButton(checkboxWithTitle: "Machines on the network can ask to be linked (Bonjour)", target: nil, action: nil)
+    private let hubCheck = NSButton(checkboxWithTitle: "Hub for coding agents here and in Fleet to message each other and you (Window ▸ Messages)", target: nil, action: nil)
     private let webField = NSTextField(), webLabel = NSTextField(labelWithString: "")
     private let fanStart = NSSlider(value: 0, minValue: 50, maxValue: 90, target: nil, action: nil)
     private let fanSpeed = NSSlider(value: 0, minValue: 10, maxValue: 100, target: nil, action: nil)
@@ -2973,12 +3056,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ n: Notification) {  // closing the last window saves none: it was closed on purpose
         UserDefaults.standard.set(try? JSONEncoder().encode(TermView.all.map(\.session)), forKey: "session")
-        Hub.shared.quit()
     }
-
-    func application(_ app: NSApplication, open urls: [URL]) { Player.shared.open(urls) }  // Open With ▸ iTherm
-
-    @objc func showPlayer(_ sender: Any?) { Player.shared.showWindow(nil) }
 
     @objc func showSettings(_ sender: Any?) {
         if settings == nil {
@@ -2995,7 +3073,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             boldCheck.state = Prefs.boldBright ? .on : .off
             metaCheck.state = Prefs.optionMeta ? .on : .off
             hubCheck.state = Hub.enabled ? .on : .off
-            joinCheck.state = Hub.acceptJoins ? .on : .off
             webField.stringValue = Hub.shared.webKey
             webField.placeholderString = "Web chat key (empty: off)"
             webField.cell?.sendsActionOnEndEditing = true
@@ -3004,7 +3081,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fanStart.integerValue = Prefs.fanStart; fanSpeed.integerValue = Prefs.fanSpeed
             for s in [fanStart, fanSpeed] { s.widthAnchor.constraint(equalToConstant: 180).isActive = true }
             labels()
-            for c in [fontPop, sizeStep, themePop, fanCheck, fanStart, fanSpeed, boldCheck, metaCheck, hubCheck, joinCheck, webField] as [NSControl] { c.target = self; c.action = #selector(changed) }
+            for c in [fontPop, sizeStep, themePop, fanCheck, fanStart, fanSpeed, boldCheck, metaCheck, hubCheck, webField] as [NSControl] { c.target = self; c.action = #selector(changed) }
             let grid = NSGridView(views: [
                 [NSTextField(labelWithString: "Font:"), fontPop],
                 [NSTextField(labelWithString: "Size:"), NSStackView(views: [sizeStep, sizeLabel])],
@@ -3015,7 +3092,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 [NSTextField(labelWithString: "Start at:"), NSStackView(views: [fanStart, startLabel])],
                 [NSTextField(labelWithString: "Up to:"), NSStackView(views: [fanSpeed, speedLabel])],
                 [NSTextField(labelWithString: "Agents:"), hubCheck],
-                [NSGridCell.emptyContentView, joinCheck],
                 [NSTextField(labelWithString: "Web chat:"), webField],
                 [NSGridCell.emptyContentView, webLabel],
             ])
@@ -3054,9 +3130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             d.set(fanCheck.state == .on, forKey: "fanControl")
             monitor.control(fanCheck.state == .on)
         }
-        if let b = sender as? NSButton, b === hubCheck || b === joinCheck {
+        if sender as? NSButton === hubCheck {
             d.set(hubCheck.state == .on, forKey: "hubEnabled")
-            d.set(joinCheck.state == .on, forKey: "hubJoin")
             Hub.shared.update()
         }
         if sender as? NSTextField === webField, webField.stringValue != Hub.shared.webKey {
@@ -3078,7 +3153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startLabel.stringValue = "\(fanStart.integerValue)°C"
         speedLabel.stringValue = "\(fanSpeed.integerValue)% by \(fanStart.integerValue + 15)°C"
         webLabel.stringValue = webField.stringValue.isEmpty ? "Off. Whoever has the key can command your agents: make it long."
-            : "On your phone: http://\(Hub.localName):\(Hub.joinPort)/ui"
+            : "On your phone: http://\(Hub.localName):\(Hub.webPort)/ui (Fleet: /ui/fleet)"
     }
 }
 
@@ -3101,7 +3176,6 @@ let monitor = Monitor()
 @main enum Main {
     static func main() {
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--fan-helper" { fanHelper(CommandLine.arguments[2]) }
-        if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--hub" { Hub.runStandalone(Array(CommandLine.arguments.dropFirst(2))) }
 
         for v in ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID"] { unsetenv(v) }  // don't inherit the launching terminal's identity
         setenv("TERM", "xterm-256color", 1)
@@ -3116,12 +3190,10 @@ let monitor = Monitor()
         app.mainMenu = NSMenu()
         let machinesItem = item("Show/Hide Machines", #selector(TermView.toggleMachines), "s")
         machinesItem.keyEquivalentModifierMask = [.command, .control]
-        let agentsItem = item("Agents", #selector(Hub.showWindow), "a", Hub.shared)
+        let agentsItem = item("Messages", #selector(Fleet.showMessages), "a", Fleet.shared)
         agentsItem.keyEquivalentModifierMask = [.command, .control]
-        let playerItem = item("Music Player", #selector(AppDelegate.showPlayer), "p", delegate)
-        playerItem.keyEquivalentModifierMask = [.command, .control]
-        let recorder = ScreenRecorder.shared, recordItem = item("Start Recording", #selector(ScreenRecorder.toggle), "r", recorder)
-        recordItem.keyEquivalentModifierMask = [.command, .control]
+        let fleetItem = item("Fleet", #selector(Fleet.showWindow), "f", Fleet.shared)
+        fleetItem.keyEquivalentModifierMask = [.command, .control]
         for m in [
             menu("iTherm", [item("Settings…", #selector(AppDelegate.showSettings), ",", delegate), .separator(),
                           item("Hide iTherm", #selector(NSApplication.hide), "h"), item("Quit iTherm", #selector(NSApplication.terminate), "q")]),
@@ -3129,20 +3201,30 @@ let monitor = Monitor()
                            item("Split Vertically", #selector(TermView.splitVertically), "d"), item("Split Horizontally", #selector(TermView.splitHorizontally), "D")]),
             menu("Edit", [item("Copy", #selector(TermView.copy(_:)), "c"), item("Paste", #selector(TermView.paste), "v"),
                           item("Select All", #selector(TermView.selectAll), "a")]),
-            menu("Record", [recordItem, .separator(), item("System Audio", #selector(ScreenRecorder.toggleSystemAudio), "", recorder),
-                            item("Microphone", #selector(ScreenRecorder.toggleMicrophone), "", recorder)]),
-            menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize), "m"), machinesItem, agentsItem, playerItem, .separator(),
+            menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize), "m"), machinesItem, fleetItem, agentsItem, .separator(),
                             item("Previous Tab", #selector(TermView.prevTab), "{"), item("Next Tab", #selector(TermView.nextTab), "}")]),
         ] { app.mainMenu!.addItem(m) }
 
         _ = monitor
         TermView.restore()
-        Hub.shared.knownHosts = { sshHosts() + Prefs.saved + Prefs.recents }
         Hub.shared.openTab = { host in
             let v = TermView.all.first ?? TermView.open()
             v.show(host)
             v.window?.makeKeyAndOrderFront(nil)
         }
+        Fleet.shared.openTab = Hub.shared.openTab
+        Fleet.shared.runInTab = { command, dest in
+            let v = TermView.all.first ?? TermView.open()
+            v.run(command, on: dest)
+            v.window?.makeKeyAndOrderFront(nil)
+        }
+        Hub.shared.machines = { [Fleet.here] + Fleet.shared.machines.map(\.name) }
+        Hub.shared.call = { m, tool, args, done in Fleet.shared.call(m, tool, args, done: done) }
+        Hub.shared.terminal = { tag in  // the latest to say it: an agent that left a tab may have joined again in another
+            TermView.all.flatMap(\.allTabs).flatMap(\.layout.terms).filter { $0.agent == tag }.max { $0.agentSince < $1.agentSince }
+        }
+        Hub.shared.fleetPage = Fleet.page
+        Hub.shared.fleetJSON = { Fleet.shared.watchedFromWeb(); return Fleet.shared.json() }
         Hub.shared.update()
         app.activate(ignoringOtherApps: true)
         app.run()

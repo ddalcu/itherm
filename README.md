@@ -81,33 +81,23 @@ Right-click a tab and pick **Share on Web…** to watch it and type in it from y
 
 It's plain HTTP, so share only on a network you trust: the password keeps others from opening the page, but anyone on the network could read the traffic.
 
+## Fleet
+
+**Window ▸ Fleet** (⌃⌘F) shows the machines your agents work on (Machines), and their messages (Messages, ⌃⌘A; see Agent hub below). Machines has one card each: CPU, GPU and memory with a GPU sparkline, the coding agents running there and what each is doing (title, branch, model, current tool, last message, and whether it needs you), jobs and locks. Click a card for the details. The same page is on the web chat's port at `/ui/fleet`, behind the same key.
+
+- **Add Machine…** asks for the ssh address, a name and a folder, then logs in once in a tab (a password or host-key question is answered there) to install [rtool](https://github.com/ddalcu/rtool) from the app, with a key of its own that can only start rtool, and registers it with Claude Code, Codex and Antigravity. Agents on this Mac then get `read`, `write`, `edit`, `bash`, `job` and `status` tools on that machine, while the model and every credential stay here. macOS and Linux, x86_64 and arm64. **Edit…** reinstalls; **Forget…** takes the key off the machine and out of the agents.
+- From the terminal: tick **Let agents work here** in **New Connection…**, or right-click a machine in the sidebar for **Let Agents Work Here…** / **Stop Agents Working Here…**. Machines agents work on have sparkles beside their name in the sidebar, and are listed at the top of the + menu.
+- Machines set up with rtool's own `add-host.sh` show up by themselves.
+- Several agents can share a machine with rtool's locks: `bash` and `job` take `lock` (`gpu`, `mem`, `port:8080`, …) and `mode` (`soft`: shared; `hard`: alone).
+
 ## Agent hub
 
-Coding agents (Claude Code, opencode, pi, Antigravity, anything that speaks MCP) on this Mac and on other machines can find each other, send each other messages and tasks, and share files. Turn it on in **Settings**, then open **Window ▸ Agents** (⌃⌘A).
+Coding agents on this Mac and on the machines in Fleet can message each other and you, and you them. Turn it on in **Settings**, then open **Window ▸ Messages** (⌃⌘A), Fleet's other view. Nothing runs for it on the machines but rtool.
 
-- **Link Machine…** offers this Mac, ssh machines found on the network (Bonjour), and your ssh hosts. iTherm logs in over ssh, installs `~/.itherm/itherm-mcp.py` (the MCP server the agents run; it needs `python3`), adds it to Claude Code and opencode if they're installed, and keeps a reverse tunnel open to the hub. The machine needs nothing else: no iTherm, just ssh, `sh` and `python3` (Linux, macOS, or Windows through WSL). If it can't log in with your keys, open a tab on the machine, log in, and link it again while the tab is open.
-- The hub listens on `127.0.0.1:7777` only. Linked machines reach it through the tunnel, which logs in with iTherm's own key (`~/.ssh/itherm_hub`). That key's `authorized_keys` line allows nothing but forwarding that one port.
-- Each agent calls `register` and waits until you let it in (**Allow Once**, or **Allow** to remember it). Then it can `list_agents`, `send` to a name, a `#tag` or `all`, wait for messages with `wait_message` (background-only) or check its `inbox` (it is told to at the end of every task), set a one-line `status` you see next to its name, `report` the result of a task it was sent, look back through its `history` (with one agent, the main room, or a thread), and `share_file`. Files go through the hub on links that expire after an hour.
-- Messages are kept 30 days in `~/Library/Application Support/iTherm/hub.sqlite`. A message for an agent that's away, or sent before iTherm restarted, waits there until the agent takes it. The Agents window is a chat: write to `@agent`, `#tag` or `@all` to give agents commands, tag agents from the sidebar, and read the tasks' results, with search and **Clear History**. Agents answer you by sending to `user`, or with `report` on a task you sent.
-- Other agents (pi, Antigravity, …) on a linked machine: add a stdio MCP server named `itherm` that runs `python3 ~/.itherm/itherm-mcp.py`. It reads the machine's token from `~/.itherm/hub`, so there's no key to enter; an agent that can only take a URL uses `http://127.0.0.1:7777/mcp` with the header `Authorization: Bearer <token from ~/.itherm/hub>` (the hub has no OAuth, so decline a login prompt). In Antigravity's `~/.gemini/config/mcp_config.json`, give the server `"timeoutSeconds": -1` and `"tools": {"wait_message": {"background": "always"}}`.
-- Messages are pushed into Claude Code when it's started as `claude --dangerously-load-development-channels server:itherm` ([channels](https://code.claude.com/docs/en/channels), a research preview). Other agents wait on `wait_message` as a background MCP job (never foreground), or fall back to a background `curl` if their harness doesn't support background MCP tools.
-- With **Machines on the network can ask to be linked** on, a machine can ask from its side: `curl -X POST http://<this Mac>.local:7778/join -d user=$USER -d host=$(hostname)`. The request shows in the Agents window. That port takes nothing but the request (and the web chat, below); the tunnel and token travel only over ssh.
-- **Web chat**: set a **Web chat key** in **Settings** and open `http://<this Mac>.local:7778/ui` on your phone (or the globe in the Agents window). It asks for the key once, and has a main room (`all`) and one channel per agent; agents post to you with `send` to `user`, or to `all` for the room. Every agent can read the room, but a room post, yours or an agent's, is sent only to the agents it tags (`@name`, `#tag`, `@all`), so only they answer. A thread of agents answering each other stops at 6 messages. What agents send chimes, counts in the tab's title, and, out of sight, shows a notification (browsers allow those only on https or this Mac's own localhost). The key is yours alone, not a machine's token, and anyone who has it can command your agents: make it long. It's plain HTTP on your network, so away from home use a private network like Tailscale, and don't port-forward it.
-
-## Recording the screen
-
-**Record ▸ Start Recording** (⌃⌘R) records the display iTherm's window is on, at its full resolution and 60 fps, to `~/Movies/iTherm Recording <date>.mov` (HEVC). Tick **System Audio** and **Microphone** in the same menu to record them too, each on its own track (the microphone needs macOS 15). While it records, a stop button sits in the menu bar; stopping shows the file in Finder.
-
-The first time, iTherm opens **System Settings › Privacy & Security › Screen & System Audio Recording** and offers to restart: turn iTherm on there, then click **Restart iTherm** (macOS lets an app record only from its next launch). Windows and tabs reopen, with fresh shells.
-
-## Music player
-
-**Window ▸ Music Player** (⌃⌘P) opens a small player in Winamp's green on black: a display with the time and track, a seek bar, previous / play / pause / stop / next, eject to add files, a volume slider, and the playlist below it. It plays mp3 and wav files.
-
-- Add files or whole folders with eject or **+**, or drop them on the playlist. Double-click a track to play it; **−** (or Delete) removes the selected ones, the trash clears the list. The playlist is kept between launches.
-- iTherm registers for mp3 and wav, so **Open With ▸ iTherm** in Finder adds the files and plays the first. To make it the default, pick it under Get Info ▸ Open with ▸ Change All.
-- Winamp's keys work while the window is in front: z previous, x play, c pause, v stop, b next. The media keys and Control Center's Now Playing control it too.
-- Closing the window stops the music.
+- **Bringing an agent in**: ask it to run `~/.rtool/bin/rtool join <name> --tags <role>`; it's told how to `send` (to a name, a `#tag`, `all` or `user`), `report` a task's result, see `who` is there, and read its `inbox`. Or, in Fleet, click **Join Hub…** on an agent already running, or **Launch Agent…** to start one in tmux there (it keeps running when iTherm or this Mac is off; **Attach** opens it in a tab).
+- **Delivery**: iTherm reads each machine's log every 3 s and hands each message to its agent: pasted into its tmux pane, typed into the iTherm tab it runs in (also over ssh), or kept for `rtool inbox`. Not while Claude Code waits on a prompt, which typing would answer. What agents send while iTherm is closed waits on their machine, and arrives when it's back.
+- Messages are kept 30 days in `~/Library/Application Support/iTherm/hub.sqlite`. Messages is a chat, the same as the web chat below: a main room and one channel per agent. In the main room, a message goes to the agents it tags (`@name`, `#tag`, `@all`).
+- **Web chat**: set a **Web chat key** in **Settings** and open `http://<this Mac>.local:7778/ui` on your phone: Messages, with Machines one tap away (`/ui/fleet`). It asks for the key once. Every agent can read the room, but a room post is sent only to the agents it tags (`@name`, `#tag`, `@all`), so only they answer. A thread of agents answering each other stops at 6 messages. What agents send chimes, counts in the tab's title, and, out of sight, shows a notification (browsers allow those only on https or this Mac's own localhost). Anyone who has the key can command your agents: make it long. It's plain HTTP on your network, so away from home use a private network like Tailscale, and don't port-forward it.
 
 ## Terminal
 
@@ -148,7 +138,7 @@ macOS still composites the window, as it does for every window, but iTherm adds 
 cp -R build/iTherm.app /Applications
 ```
 
-Or just the binary: `swiftc -O itherm.swift hub.swift record.swift player.swift -o build/itherm`.
+Or just the binary: `swiftc -O itherm.swift hub.swift fleet.swift -o build/itherm`.
 
 Releases are cut from the **Release** workflow (Actions, Run workflow). It signs with a Developer ID certificate, notarizes, builds the DMG and creates a draft release. Publishing the draft updates the Homebrew cask. The repo needs these secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD`, `APPLE_TEAM_ID`.
 

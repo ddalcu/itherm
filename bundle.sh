@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds build/iTherm.app from itherm.swift, hub.swift, record.swift and player.swift (install: cp -R build/iTherm.app /Applications).
+# Builds build/iTherm.app from itherm.swift, hub.swift and fleet.swift (install: cp -R build/iTherm.app /Applications).
+# RTOOL=<dir> is the rtool checkout (default ../rtool) built for each platform into Contents/Resources/rtool, for Fleet; needs zig.
 # VERSION=26.10.1 sets the version; SIGN_IDENTITY="Developer ID Application: ..." signs for release (default: ad-hoc).
 set -e
 cd "$(dirname "$0")"
@@ -9,7 +10,20 @@ trap 'rm -rf "$tmp"' EXIT
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$tmp/AppIcon.iconset"
-swiftc -O itherm.swift hub.swift record.swift player.swift -o "$app/Contents/MacOS/itherm"
+swiftc -O itherm.swift hub.swift fleet.swift -o "$app/Contents/MacOS/itherm"
+
+# rtool for every machine Fleet can install it on: rtool/<os>-<arch>/rtool
+rtool=${RTOOL:-../rtool}
+if [ -f "$rtool/build.zig" ]; then
+    for t in aarch64-macos:macos-arm64 x86_64-macos:macos-x86_64 x86_64-linux-musl:linux-x86_64 aarch64-linux-musl:linux-aarch64; do
+        (cd "$rtool" && zig build -Dtarget="${t%%:*}" --prefix "$tmp/rtool-${t#*:}")
+        mkdir -p "$app/Contents/Resources/rtool/${t#*:}"
+        cp "$tmp/rtool-${t#*:}/bin/rtool" "$app/Contents/Resources/rtool/${t#*:}/rtool"
+    done
+    for b in "$app"/Contents/Resources/rtool/macos-*/rtool; do codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$b"; done
+else
+    echo "warning: no rtool at $rtool: Fleet will have nothing to install" >&2
+fi
 
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -27,27 +41,6 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>CFBundleDocumentTypes</key>
-    <array>
-        <dict>
-            <key>CFBundleTypeName</key><string>Audio</string>
-            <key>CFBundleTypeRole</key><string>Viewer</string>
-            <key>LSHandlerRank</key><string>Alternate</string>
-            <key>LSItemContentTypes</key><array><string>public.mp3</string><string>com.microsoft.waveform-audio</string></array>
-        </dict>
-    </array>
-    <key>NSMicrophoneUsageDescription</key><string>Records your microphone with the screen, when Record ▸ Microphone is ticked.</string>
-</dict>
-</plist>
-EOF
-
-# The hardened runtime keeps the microphone from an app unless it's entitled to it.
-cat > "$tmp/entitlements.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>com.apple.security.device.audio-input</key><true/>
 </dict>
 </plist>
 EOF
@@ -73,5 +66,5 @@ for n in 16 32 128 256 512; do
 done
 iconutil -c icns "$tmp/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
-codesign --force --options runtime --entitlements "$tmp/entitlements.plist" --sign "${SIGN_IDENTITY:--}" "$app"
+codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$app"
 echo "built $app"
