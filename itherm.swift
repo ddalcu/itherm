@@ -189,6 +189,7 @@ final class Term {
     var cx = 0, cy = 0, wrap = false, top = 0, bot: Int
     var pen = Cell(), saved = (0, 0, Cell())
     var cursorOn = true, appCursor = false, bracketed = false, graphics = false
+    var inserting = false  // CSI 4 h: what's printed pushes the rest of the line right (macOS's nano types this way)
     var mouseMode = 0, sgrMouse = false  // mouseMode: 0 off, 9 press only, 1000 press/release, 1002 +drag, 1003 +motion
     var cursorStyle = 0  // DECSCUSR: 0/1/2 block, 3/4 underline, 5/6 bar (blinking is not rendered)
     var focusReport = false  // 1004: the program wants to hear when our window gains or loses the keyboard
@@ -450,6 +451,7 @@ final class Term {
         case "T": if params.count == 1 { scrollDown(top, n) }
         case "b": for _ in 0..<min(n, cols * rows) { put(lastCh) }
         case "m": sgr()
+        case "h", "l": if params.contains(4) { inserting = f == "h" }
         case "r":
             top = min(rows - 1, arg(0) - 1); bot = min(rows - 1, arg(1, rows) - 1)
             if top >= bot { top = 0; bot = rows - 1 }
@@ -588,6 +590,7 @@ final class Term {
         guard w > 0 else { return }  // combining marks etc. are dropped
         if wrap || cx + w > cols { cx = 0; lineFeed() }
         wrap = false
+        if inserting { g[cy].insert(contentsOf: blanks(w), at: cx); g[cy].removeLast(w) }
         var cell = pen; cell.ch = c
         g[cy][cx] = cell
         if w == 2 { cell.ch = 0; g[cy][cx + 1] = cell }  // right half of a wide char
@@ -624,7 +627,7 @@ final class Term {
         pen = Cell(); alt = false; scrollOff = 0
         g = Array(repeating: Array(repeating: Cell(), count: cols), count: rows); other = g
         cx = 0; cy = 0; wrap = false; top = 0; bot = rows - 1
-        cursorOn = true; appCursor = false; bracketed = false; graphics = false; mouseMode = 0; sgrMouse = false
+        cursorOn = true; appCursor = false; bracketed = false; graphics = false; inserting = false; mouseMode = 0; sgrMouse = false
         cursorStyle = 0; focusReport = false; sync = false; syncHeld = 0
         pal = Array(repeating: nil, count: 16); dfg = nil; dbg = nil
     }

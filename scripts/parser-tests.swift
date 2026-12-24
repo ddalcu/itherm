@@ -115,6 +115,10 @@ check("but a program that never clears it does not freeze us", t.frameEnds(), tr
 t.feed(E + "[?2026l"); check("leaving 2026 ends the frame", t.frameEnds(), true)
 check("and releases the hold", t.sync, false)
 
+// insert mode, how macOS's nano types into a line
+penReset(); t.feed("\r" + E + "[2Kabc\r" + E + "[4hX" + E + "[4lY")
+check("4h inserts, 4l overwrites again", String(t.g[t.cy].prefix(4).map { Character(Unicode.Scalar($0.ch)!) }), "XYbc")
+
 // and the plain path still works
 penReset(); t.feed("ab\rr"); check("carriage return", "\(t.cy),\(t.cx)", "4,1")
 t.feed("😀"); check("an emoji takes two cells", t.cx, 3)
