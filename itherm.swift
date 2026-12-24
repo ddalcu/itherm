@@ -9,7 +9,7 @@
 // temperature and load, ANE load, memory and its bandwidth, and network. Settings can ramp the fans up
 // before the chip throttles.
 //
-// Build: swiftc -O itherm.swift hub.swift fleet.swift -o build/itherm    (or ./bundle.sh for build/iTherm.app)
+// Build: swiftc -O itherm.swift -o build/itherm    (or ./bundle.sh for build/iTherm.app)
 // Keys:  ⌘T new tab   ⌘W close tab   ⌘1-9 / ⌘⇧[ ⌘⇧] switch tabs   ⌘C copy   ⌘V paste   ⌘A select all
 //        ⌘D split beside   ⌘⇧D split below   ⌃⌘S show/hide machines   ⌘, settings   ⌘Q quit
 // Mouse: drag to select (double-click: word, triple-click: line), wheel scrolls back, click a pane to focus
@@ -25,11 +25,9 @@
 //        connection (Edit, or right-click a saved machine, to change one), or a host from ~/.ssh/config. Dots: a ring
 //        while printing, green finished out of sight, yellow rang the bell (or sent a notification) out of sight.
 //        Quitting saves the windows, tabs and folders.
+// Fleet: the sidebar's bottom lists the saved connections, each with its CPU, GPU and memory use, read over ssh.
 // Web:   right-click a tab, Share on Web…, to watch and type in it from a phone's browser on the same network, behind a
 //        password. Shared tabs carry an antenna; the page shows only those.
-// Fleet:  Window ▸ Fleet (⌃⌘F): the machines agents work on through rtool, what each is doing, and Add Machine (fleet.swift).
-// Agents: Window ▸ Messages (⌃⌘A, Fleet's other view), once on in Settings: a hub where coding agents here and on Fleet's
-//        machines message each other and the user, through rtool's log on each machine (hub.swift).
 import AppKit
 import CryptoKit
 import IOKit
@@ -125,6 +123,7 @@ enum Prefs {  // persisted in UserDefaults
     static var saved: [String] { UserDefaults.standard.stringArray(forKey: "saved") ?? [] }
     static var recents: [String] { UserDefaults.standard.stringArray(forKey: "recents") ?? [] }
     static var sharePassword: String { UserDefaults.standard.string(forKey: "sharePassword") ?? "" }  // the web page's (Share)
+    static var fleetFolded: Bool { UserDefaults.standard.bool(forKey: "fleetFolded") }  // the sidebar's Fleet list hidden under its header
 }
 
 /// The hosts named in ~/.ssh/config, not its patterns.
@@ -199,7 +198,6 @@ final class Term {
     var title: String, titled = false  // titled: a program set it (OSC 0/2)
     var onChange: (Term) -> Void = { _ in }, onExit: (Term) -> Void = { _ in }
     var onBell: (Term, String?) -> Void = { _, _ in }  // BEL, or a notification's text (OSC 9, OSC 777)
-    var agent = "", agentSince = Date.distantPast  // the hub agent ("name@host") that said it runs here (rtool join), and when
     var mark = Mark.idle  // set while out of sight (working, then done; or needs), cleared once seen
     private(set) var active = 0.0  // when it last printed on its own
     private var poked = CACurrentMediaTime() + 2  // when we last sent it input or resized it; startup output (prompt, banner) isn't work either
@@ -221,7 +219,7 @@ final class Term {
 
     /// A login shell in cwd (nil: home), or with ssh set ([user@]host[:port], or a Host from ~/.ssh/config) a shell there.
     /// The ssh connections to one machine share the first one's (ControlMaster), so later tabs open at once, without logging in again.
-    init(cols: Int, rows: Int, cwd: String? = nil, ssh: String = "", command: String = "") {
+    init(cols: Int, rows: Int, cwd: String? = nil, ssh: String = "") {
         self.cols = cols; self.rows = rows; bot = rows - 1
         g = Array(repeating: Array(repeating: Cell(), count: cols), count: rows); other = g
         let shell = String(cString: getenv("SHELL") ?? getpwuid(getuid())?.pointee.pw_shell ?? strdup("/bin/zsh"))
@@ -230,9 +228,7 @@ final class Term {
         let args = ssh.isEmpty ? ["-" + title]  // "-zsh" = login shell
             : ["sh", "-c", "ssh -o ControlMaster=auto -o ControlPath='~/.ssh/itherm-%C' -o ControlPersist=60 \"$@\"; "
                 + "[ $? = 255 ] && printf '\\r\\n[connection closed: press Return] ' && read _", "sh"]
-                + (command.isEmpty ? [] : ["-t"])
                 + (ssh.contains(":") ? ["ssh://" + ssh] : ssh.split(separator: " ").map(String.init))  // ssh takes a port only in its URI form
-                + (command.isEmpty ? [] : [command])
         // everything the child needs is prepared before fork; it only chdirs and execs
         let path = strdup(ssh.isEmpty ? shell : "/bin/sh"), argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
         let dir = strdup(cwd ?? ProcessInfo.processInfo.environment["HOME"] ?? "/")
@@ -267,12 +263,6 @@ final class Term {
     func hangup() { outSrc?.cancel(); src.cancel(); kill(pid, SIGHUP) }
 
     func send(_ s: String) { send(Array(s.utf8)) }
-
-    /// Types text in as a paste, then Return: how the hub hands an agent in this terminal its messages.
-    func type(_ text: String) {
-        send(bracketed ? "\u{1b}[200~" + text + "\u{1b}[201~" : text)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.send("\r") }  // once the paste has landed
-    }
 
     func send(_ b: [UInt8]) { poked = CACurrentMediaTime(); out += b; flush() }
 
@@ -546,7 +536,6 @@ final class Term {
         let arg = s[semi...].dropFirst()  // a "?" asks for the current value, which we don't answer
         switch n {
         case 0, 2: title = String(arg); titled = true
-        case 1337 where arg.hasPrefix("rtool-agent="): agent = String(arg.dropFirst(12)); agentSince = Date()  // rtool join
         case 9 where arg.range(of: #"^\d+(;|$)"#, options: .regularExpression) == nil: onBell(self, String(arg))  // not ConEmu's 9;4 progress and kin
         case 777:  // 777 ; notify ; title ; body
             let p = arg.split(separator: ";", maxSplits: 2, omittingEmptySubsequences: false)
@@ -1148,6 +1137,7 @@ final class TermView: NSView, NSWindowDelegate {
     private var symbols: [String: NSImage] = [:]  // SF Symbols by name, in the theme's dim color
     private var ui = NSFont.systemFont(ofSize: 13) as CTFont, uiSmall = NSFont.systemFont(ofSize: 11) as CTFont, uiBadge = NSFont.systemFont(ofSize: 10) as CTFont  // set in applySettings: the sidebar's and tab bar's type
     private var collapsed: Set<String> = []  // machines whose tabs the sidebar hides
+    private var fleetScroll: CGFloat = 0  // how far the sidebar's Fleet list is scrolled, when it's longer than it has room for
     private var machines: [String] { [""] + spaces.keys.filter { !$0.isEmpty }.sorted() }  // the sidebar's: this Mac, then those with tabs here
     private let ports = NSPopover(), top = NSPopover()  // the listening ports, over the network symbol; the busiest processes, over the hovered bar
 
@@ -1202,7 +1192,7 @@ final class TermView: NSView, NSWindowDelegate {
         let dim = color(theme.dim)
         for (name, pt) in [("network", size), ("internaldrive", size), ("desktopcomputer", size - 1), ("server.rack", size - 1),
                            ("plus", size - 2), ("chevron.down", size - 3), ("chevron.right", size - 3), ("xmark", size - 4), ("sidebar.left", size),
-                           ("square.split.2x1", size - 3), ("square.split.1x2", size - 3), ("sparkles", size - 3)] {
+                           ("square.split.2x1", size - 3), ("square.split.1x2", size - 3)] {
             symbols[name] = NSImage(systemSymbolName: name, accessibilityDescription: name)!
                 .withSymbolConfiguration(.init(pointSize: pt, weight: .medium).applying(.init(paletteColors: [dim])))!
         }
@@ -1333,15 +1323,6 @@ final class TermView: NSView, NSWindowDelegate {
         changing { machine = tab.machine; tabs.append(tab); active = tabs.count - 1 }
     }
 
-    /// Runs command in a new tab: on this Mac typed into a shell (so it's there to read and answer); on an ssh machine as
-    /// ssh's remote command.
-    func run(_ command: String, on m: String = "") {
-        changing { machine = m }
-        if m.isEmpty { newTab(); cur?.send(command + "\r"); return }
-        let (cols, rows) = grid(area)
-        adopt(Tab(.leaf(Term(cols: cols, rows: rows, ssh: m, command: command)), m))
-    }
-
     /// Shows machine m's tabs, or opens one there if it has none.
     func show(_ m: String) {
         changing { machine = m }
@@ -1452,6 +1433,7 @@ final class TermView: NSView, NSWindowDelegate {
     @objc func toggleMachines(_ sender: Any?) {
         UserDefaults.standard.set(Prefs.sidebar, forKey: "hideSidebar")
         for v in TermView.all { v.applySettings() }
+        Fleet.shared.update()
     }
 
     // MARK: machines sidebar
@@ -1477,16 +1459,22 @@ final class TermView: NSView, NSWindowDelegate {
 
     /// The header's + connects to a machine. A machine's row shows its tabs, its + opens one more, its chevron folds them away.
     /// A tab's row shows it. Right-click a tab for its menu, an ssh machine to save or forget it or close its tabs.
+    /// At the bottom, Fleet's header folds its list; a machine there shows its tabs (or opens one), right-click for its menu.
     private func sidebarClick(_ q: CGPoint, _ e: NSEvent, right: Bool = false) {
+        let (head, list) = fleetRects
+        if q.y >= head.minY {
+            if head.contains(q), !right {
+                UserDefaults.standard.set(!Prefs.fleetFolded, forKey: "fleetFolded")
+                Fleet.shared.update()
+            } else if list.contains(q), case let i = Int((q.y - list.minY + fleetScroll) / fleetRowH), Prefs.saved.indices.contains(i) {
+                if right { machineMenu(Prefs.saved[i], e) } else { show(Prefs.saved[i]) }
+            }
+            return
+        }
         guard let hit = sideRows().first(where: { $0.rect.contains(q) }) else { return }
         switch hit.row {
         case .header: if !right { addMenu(e) }
-        case .machine(let m) where right:
-            guard !m.isEmpty else { return }
-            popUp((Prefs.saved.contains(m) ? [("Edit Connection…", #selector(connection)), ("Forget Connection", #selector(forget))]
-                                           : [("Save Connection", #selector(save))])
-                  + [Fleet.shared.machine(at: m) == nil ? ("Let Agents Work Here…", #selector(addToFleet)) : ("Stop Agents Working Here…", #selector(removeFromFleet)),
-                     ("Close Its Tabs", #selector(closeMachine))], m, e)
+        case .machine(let m) where right: if !m.isEmpty { machineMenu(m, e) }
         case .machine(let m):
             let b = buttons(hit.rect)
             if b.chevron.contains(q) { if collapsed.remove(m) == nil { collapsed.insert(m) }; needsDisplay = true }
@@ -1497,18 +1485,18 @@ final class TermView: NSView, NSWindowDelegate {
         }
     }
 
-    /// New Connection…, then the machines agents work on (Fleet's), the saved connections (and Edit, to change one), the
-    /// recent ones and the hosts in ~/.ssh/config. Hold ⌥ to forget one.
+    /// An ssh machine's menu: change or forget its saved connection (or save it), close its tabs.
+    private func machineMenu(_ m: String, _ e: NSEvent) {
+        popUp((Prefs.saved.contains(m) ? [("Edit Connection…", #selector(connection)), ("Forget Connection", #selector(forget))]
+                                       : [("Save Connection", #selector(save))])
+              + (spaces[m] == nil ? [] : [("Close Its Tabs", #selector(closeMachine))]), m, e)
+    }
+
+    /// New Connection…, then the saved connections (and Edit, to change one), the recent ones and the hosts in ~/.ssh/config.
+    /// Hold ⌥ to forget one.
     private func addMenu(_ e: NSEvent) {
         let m = NSMenu(), saved = Prefs.saved, recents = Prefs.recents.filter { !saved.contains($0) }
         m.addItem(withTitle: "New Connection…", action: #selector(connection), keyEquivalent: "").target = self
-        m.addItem(.separator())
-        m.addItem(.sectionHeader(title: "Agents Work On"))
-        for f in Fleet.shared.machines {
-            let go = m.addItem(withTitle: f.name, action: #selector(connect), keyEquivalent: "")
-            go.target = self; go.representedObject = f.dest.replacingOccurrences(of: "ssh://", with: ""); go.toolTip = f.dest
-        }
-        m.addItem(withTitle: "Show Fleet", action: #selector(Fleet.showWindow), keyEquivalent: "").target = Fleet.shared
         for (title, hosts, forgettable) in [("Saved", saved, true), ("Recent", recents, true),
                                             ("~/.ssh/config", sshHosts().filter { !saved.contains($0) && !recents.contains($0) }, false)] where !hosts.isEmpty {
             m.addItem(.separator())
@@ -1532,12 +1520,14 @@ final class TermView: NSView, NSWindowDelegate {
 
     @objc private func save(_ item: NSMenuItem) {
         UserDefaults.standard.set(Prefs.saved + [item.representedObject as! String], forKey: "saved")
+        Fleet.shared.update()
     }
 
     /// Off the saved list and the recent one.
     @objc private func forget(_ item: NSMenuItem) {
         let m = item.representedObject as! String
         for key in ["saved", "recents"] { UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: key) ?? []).filter { $0 != m }, forKey: key) }
+        Fleet.shared.update()
     }
 
     /// User, host and port: a new connection, saved for next time unless unticked; or, for the saved one the item names, its
@@ -1545,7 +1535,6 @@ final class TermView: NSView, NSWindowDelegate {
     @objc private func connection(_ item: NSMenuItem) {
         let old = item.representedObject as? String
         let user = NSTextField(), host = NSTextField(), port = NSTextField(), keep = NSButton(checkboxWithTitle: "Save in the + menu", target: nil, action: nil)
-        let agents = NSButton(checkboxWithTitle: "Let agents work here (installs rtool, in Fleet)", target: nil, action: nil)
         user.placeholderString = NSUserName(); host.placeholderString = "address, or a Host from ~/.ssh/config"; port.placeholderString = "22"
         keep.state = .on
         if var rest = old.map({ Substring($0) }) {  // [user@]host[:port]
@@ -1556,7 +1545,7 @@ final class TermView: NSView, NSWindowDelegate {
         for f in [user, host, port] { f.widthAnchor.constraint(equalToConstant: 260).isActive = true }
         let grid = NSGridView(views: [[NSTextField(labelWithString: "User:"), user], [NSTextField(labelWithString: "Host:"), host],
                                       [NSTextField(labelWithString: "Port:"), port]]
-                                      + (old == nil ? [[NSGridCell.emptyContentView, keep], [NSGridCell.emptyContentView, agents]] : []))
+                                      + (old == nil ? [[NSGridCell.emptyContentView, keep]] : []))
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .lastBaseline
         grid.frame.size = grid.fittingSize
@@ -1573,16 +1562,12 @@ final class TermView: NSView, NSWindowDelegate {
             if let old {  // in its place on the saved list; its old name off the recent one
                 UserDefaults.standard.set(Prefs.saved.compactMap { $0 == old ? m : $0 == m ? nil : $0 }, forKey: "saved")
                 UserDefaults.standard.set(Prefs.recents.filter { $0 != old }, forKey: "recents")
-                return
+                return Fleet.shared.update()
             }
-            if keep.state == .on, !Prefs.saved.contains(m) { UserDefaults.standard.set(Prefs.saved + [m], forKey: "saved") }
+            if keep.state == .on, !Prefs.saved.contains(m) { UserDefaults.standard.set(Prefs.saved + [m], forKey: "saved"); Fleet.shared.update() }
             self?.show(m)
-            if agents.state == .on, Fleet.shared.machine(at: m) == nil { Fleet.shared.add(m, ask: false) }
         }
     }
-
-    @objc private func addToFleet(_ item: NSMenuItem) { Fleet.shared.add(item.representedObject as! String, ask: true) }
-    @objc private func removeFromFleet(_ item: NSMenuItem) { Fleet.shared.forget(at: item.representedObject as! String); needsDisplay = true }
 
     @objc private func closeMachine(_ item: NSMenuItem) {
         let m = item.representedObject as! String, tabs = spaces[m]?.tabs ?? []
@@ -1842,7 +1827,13 @@ final class TermView: NSView, NSWindowDelegate {
     override func mouseExited(with e: NSEvent) { hover = nil }
 
     override func scrollWheel(with e: NSEvent) {
-        guard let t = pane(at: convert(e.locationInWindow, from: nil)) ?? cur else { return }
+        let p = convert(e.locationInWindow, from: nil)
+        if fleetRects.list.contains(CGPoint(x: p.x, y: bounds.height - p.y)) {  // the sidebar's Fleet list
+            fleetScroll = min(max(fleetScroll - e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : fleetRowH), 0), fleetMaxScroll)
+            needsDisplay = true
+            return
+        }
+        guard let t = pane(at: p) ?? cur else { return }
         wheel += e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / ch : e.scrollingDeltaY
         let lines = Int(wheel)
         wheel -= CGFloat(lines)
@@ -1906,9 +1897,9 @@ final class TermView: NSView, NSWindowDelegate {
 
     /// Everything the tab bar and sidebar show: when it's unchanged, so are they.
     private var chromeKey: String {
-        ([machine, "\(active)", collapsed.sorted().joined(separator: " ")] + machines.flatMap { m in
-            [m] + (spaces[m]?.tabs ?? []).map { "\($0.name)\t\($0.branch ?? "")\t\($0.dot.rawValue)\t\($0.shared)" }
-        }).joined(separator: "\n")
+        ([machine, "\(active)", collapsed.sorted().joined(separator: " "), Prefs.fleetFolded ? "folded" : "\(min(fleetScroll, fleetMaxScroll))"]
+         + machines.flatMap { m in [m] + (spaces[m]?.tabs ?? []).map { "\($0.name)\t\($0.branch ?? "")\t\($0.dot.rawValue)\t\($0.shared)" } }
+         + ["\(Fleet.shared.version)"] + Prefs.saved).joined(separator: "\n")
     }
 
     /// A color for each machine with tabs, shared by its sidebar group and its tabs: this Mac's first, the others' picked
@@ -1958,7 +1949,7 @@ final class TermView: NSView, NSWindowDelegate {
             let group = CGRect(x: 4, y: r.minY + 2, width: w - 8, height: end - r.minY - 4)
             pill(c, group, 8, mix(theme.bar, tint, 0.07))
         }
-        for (row, r) in rows where r.minY < bounds.height - tabH {
+        for (row, r) in rows where r.minY < fleetRects.header.minY {  // what doesn't fit goes under Fleet
             let mid = r.midY
             switch row {
             case .header:
@@ -1970,9 +1961,7 @@ final class TermView: NSView, NSWindowDelegate {
                 icon(c, "plus", b.plus)
                 drawMark(c, spaces[m]?.tabs.map(\.dot).max() ?? .idle, b.plus.maxX + 6, mid)
                 icon(c, collapsed.contains(m) ? "chevron.right" : "chevron.down", b.chevron)
-                let agents = !m.isEmpty && Fleet.shared.machine(at: m) != nil  // in Fleet: agents work here
-                let lw = label(c, m.isEmpty ? "This Mac" : m, 38, mid, ui, mix(theme.dim, tints[m] ?? theme.dim, 0.6), b.plus.minX - 42 - (agents ? 20 : 0))
-                if agents { icon(c, "sparkles", CGRect(x: 38 + lw + 2, y: r.minY, width: 18, height: r.height)) }
+                label(c, m.isEmpty ? "This Mac" : m, 38, mid, ui, mix(theme.dim, tints[m] ?? theme.dim, 0.6), b.plus.minX - 42)
             case .tab(let tab):
                 let on = tab.machine == machine && tab === tabs[active], name = tab.name, tint = tints[tab.machine] ?? theme.dim
                 if on { pill(c, r.insetBy(dx: 8, dy: 2), 7, mix(theme.tab, tint, 0.14)) }
@@ -1992,7 +1981,65 @@ final class TermView: NSView, NSWindowDelegate {
                 label(c, name, badge.maxX + 10, mid, ui, on ? theme.fg : mix(theme.dim, theme.fg, 0.5), right - badge.maxX - 10)
             }
         }
+        drawFleet(c)
     }
+
+    private var fleetRowH: CGFloat { (ch + 2).rounded() }
+
+    /// The sidebar's bottom, over the status bar: Fleet's header, and under it (unless folded) a window on its list, at most 40%
+    /// of the sidebar; a longer list scrolls. Nothing without saved connections.
+    private var fleetRects: (header: CGRect, list: CGRect) {
+        let n = sideW > 0 ? Prefs.saved.count : 0, bottom = bounds.height - tabH, w = sideW - 1
+        let listH = n == 0 || Prefs.fleetFolded ? 0 : min(CGFloat(n) * fleetRowH + 6, max(fleetRowH, (bottom * 0.4).rounded() - tabH))
+        let headH = n == 0 ? 0 : tabH
+        return (CGRect(x: 0, y: bottom - listH - headH, width: w, height: headH), CGRect(x: 0, y: bottom - listH, width: w, height: listH))
+    }
+
+    private var fleetMaxScroll: CGFloat { max(0, CGFloat(Prefs.saved.count) * fleetRowH + 6 - fleetRects.list.height) }
+
+    /// Fleet, the saved connections: a header naming the columns (click it to fold the list), then a row each, its host and
+    /// three small bars, CPU, GPU and memory, in the status bar's colors (no GPU bar where there's none to read); empty bars
+    /// while it connects, or why there's nothing to show.
+    private func drawFleet(_ c: CGContext) {
+        let (head, list) = fleetRects, saved = Prefs.saved, rowH = fleetRowH, w = sideW - 1
+        guard !saved.isEmpty else { return }
+        let gap: CGFloat = 6, bw = ((w * 0.45 - 2 * gap) / 3).rounded(), x0 = w - 12 - 3 * bw - 2 * gap  // x0: the CPU bar's left
+        fill(c, 0, head.minY, w, list.maxY - head.minY, theme.bar)
+        fill(c, 0, head.minY, w, 1, theme.tab)
+        let lw = label(c, "Fleet", 14, head.midY, ui, theme.dim, x0 - 40)
+        icon(c, Prefs.fleetFolded ? "chevron.right" : "chevron.down", CGRect(x: 16 + lw, y: head.minY, width: 20, height: head.height))
+        guard !Prefs.fleetFolded else { return }
+        for (k, name) in ["CPU", "GPU", "MEM"].enumerated() {
+            let nw = label(c, name, 0, 0, uiBadge, 0, bw, measure: true)
+            label(c, name, x0 + CGFloat(k) * (bw + gap) + (bw - nw) / 2, head.midY, uiBadge, theme.dim, bw)
+        }
+        c.saveGState()
+        c.clip(to: list)
+        let top = list.minY - min(fleetScroll, fleetMaxScroll)
+        for (i, m) in saved.enumerated() {
+            let y = top + CGFloat(i) * rowH, mid = y + rowH / 2
+            guard y + rowH > list.minY, y < list.maxY else { continue }
+            let load = Fleet.shared.loads[m]
+            if case .down(let why) = load {
+                let ww = label(c, why, 0, 0, uiSmall, 0, w, measure: true)
+                label(c, why, w - 12 - ww, mid, uiSmall, why == Fleet.login ? mix(theme.dim, theme.ansi[3], 0.6) : theme.dim, ww)
+                label(c, Fleet.host(m), 14, mid, uiSmall, theme.dim, w - 34 - ww)
+                continue
+            }
+            var values = [0, 0, 0]
+            if case .up(let v) = load { values = v; label(c, Fleet.host(m), 14, mid, uiSmall, mix(theme.dim, theme.fg, 0.5), x0 - 22) }
+            else { label(c, Fleet.host(m), 14, mid, uiSmall, theme.dim, x0 - 22) }
+            for (k, v) in values.enumerated() where v >= 0 {
+                let r = CGRect(x: x0 + CGFloat(k) * (bw + gap), y: (mid - 2).rounded(), width: bw, height: 4)
+                pill(c, r, 2, theme.tab)
+                if v > 0 { pill(c, CGRect(x: r.minX, y: r.minY, width: max(4, bw * CGFloat(min(v, 100)) / 100), height: 4), 2, level(Double(v))) }
+            }
+        }
+        c.restoreGState()
+    }
+
+    /// A load's color: green, yellow from 60%, red from 85%.
+    private func level(_ pct: Double) -> UInt32 { pct >= 85 ? theme.ansi[1] : pct >= 60 ? theme.ansi[3] : theme.ansi[2] }
 
     /// A tab's dot: a ring while it prints, green once it went quiet out of sight, yellow when it rang for you.
     private func drawMark(_ c: CGContext, _ m: Mark, _ x: CGFloat, _ y: CGFloat) {
@@ -2160,10 +2207,9 @@ final class TermView: NSView, NSWindowDelegate {
             while v >= 1000 && u < 3 { v /= 1024; u += 1 }
             return (u > 0 && v < 10 ? String(format: "%.1f", v) : "\(Int(v))") + ["B", "K", "M", "G"][u]
         }
-        func bar(_ pct: Double) -> (String, UInt32) {  // 8 cells; green, yellow from 60%, red from 85%
+        func bar(_ pct: Double) -> (String, UInt32) {  // 8 cells, in the load's color
             let n = Int((pct / 100 * 8).rounded())
-            return (String(repeating: "█", count: n) + String(repeating: "░", count: 8 - n),
-                    pct >= 85 ? theme.ansi[1] : pct >= 60 ? theme.ansi[3] : theme.ansi[2])
+            return (String(repeating: "█", count: n) + String(repeating: "░", count: 8 - n), level(pct))
         }
         let bandwidth = s.bw >= 1000 ? String(format: "%.1fT/s", s.bw / 1000) : "\(Int(s.bw))G/s"
         let sections: [(Int?, [[(String, UInt32)]])] = [  // (index into monitor.top, rows of parts; two rows share the height in smaller type)
@@ -2761,7 +2807,178 @@ final class DiskUsage: NSWindowController, NSWindowDelegate, NSTableViewDataSour
     }
 }
 
+// MARK: - Fleet: the saved machines' load, over ssh
+
+/// The CPU, GPU and memory use of each saved connection, for the sidebar's Fleet list, while a sidebar shows it. One ssh per
+/// machine runs a sh loop there that prints them every 5 s: nothing is installed, and nothing runs on its GPU. BatchMode, so
+/// it never asks for a password; through the tabs' ControlMaster, so a machine that wants one works once a tab has logged in,
+/// and isn't tried again before: failed logins, over and over, could get this Mac banned there.
+final class Fleet {
+    static let shared = Fleet()
+    static let login = "login needed"
+
+    /// What the list shows: CPU, GPU and memory in percent (GPU -1: none to read), or why there's nothing; none while connecting.
+    enum Load: Equatable { case up([Int]), down(String) }
+    private(set) var loads: [String: Load] = [:] { didSet { version += 1 } }
+    private(set) var version = 0  // counts the changes to loads: the sidebar redraws when it moves
+
+    private final class Probe { let p = Process(); var out = "", err = "", seen = Date() }
+    private var probes: [String: Probe] = [:], retry: [String: Date] = [:], timer: Timer?
+
+    /// The host a connection goes to, short: devbox for you@devbox.lan:2222; an IP address whole.
+    static func host(_ m: String) -> String {
+        var h = m.split(separator: "@").last.map(String.init) ?? m
+        if let c = h.lastIndex(of: ":"), Int(h[h.index(after: c)...]) != nil { h = String(h[..<c]) }
+        return h.allSatisfy({ $0.isNumber || $0 == "." }) ? h : String(h.prefix { $0 != "." })
+    }
+
+    /// Matches the sessions to the saved list and whether a sidebar shows it, and redraws.
+    func update() {
+        timer = timer ?? Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [self] _ in tick() }
+        tick()
+        for v in TermView.all { v.needsDisplay = true }
+    }
+
+    func stop() { for p in probes.values { p.p.terminate() } }
+
+    /// Starts sessions for the machines shown (those that failed, 30 s later), and ends those for the others or gone quiet.
+    private func tick() {
+        let now = Date(), shown = Prefs.sidebar && !Prefs.fleetFolded && !TermView.all.isEmpty ? Set(Prefs.saved) : []
+        for (m, probe) in probes where !shown.contains(m) || probe.seen < now - 25 {
+            probes[m] = nil
+            probe.p.terminate()
+            if shown.contains(m) { down(m, "offline") }
+        }
+        for m in loads.keys where !shown.contains(m) { loads[m] = nil }
+        retry = retry.filter { shown.contains($0.key) }
+        for m in shown where probes[m] == nil && retry[m] ?? .distantPast < now { start(m) }
+    }
+
+    private func start(_ m: String) {
+        let probe = Probe(), p = probe.p, input = Pipe(), output = Pipe(), errors = Pipe()
+        let wait = loads[m] == .down(Fleet.login)  // connect only if a tab has: -O check looks for its connection, on this Mac
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", (wait ? "/usr/bin/ssh -O check \"$@\" </dev/null >/dev/null 2>&1 && " : "") + "exec /usr/bin/ssh \"$@\" 'sh -s'", "sh",
+                       "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10",
+                       "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/itherm-%C", "-o", "ControlPersist=60",
+                       m.contains(":") ? "ssh://" + m : m]  // ssh takes a port only in its URI form
+        p.standardInput = input; p.standardOutput = output; p.standardError = errors
+        input.fileHandleForWriting.write(Data(Fleet.script.utf8))  // waits in the pipe for sh, so a failed ssh can't SIGPIPE us
+        try? input.fileHandleForWriting.close()
+        output.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            DispatchQueue.main.async { [self] in
+                guard probes[m] === probe else { return }
+                probe.out += String(decoding: d, as: UTF8.self)
+                while let nl = probe.out.firstIndex(of: "\n") {
+                    let v = probe.out[..<nl].split(separator: " ").map { Int($0) ?? -1 }
+                    probe.out.removeSubrange(...nl)
+                    if v.count == 3, v[0] >= 0 { probe.seen = Date(); set(m, .up(v)) }
+                }
+            }
+        }
+        errors.fileHandleForReading.readabilityHandler = { h in  // ssh's own messages: the script's go nowhere
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil }
+            DispatchQueue.main.async { [self] in
+                guard probes[m] === probe else { return }
+                probe.err = String((probe.err + String(decoding: d, as: UTF8.self)).suffix(500))
+                guard d.isEmpty else { return }  // ssh is done: it couldn't log in or connect, or lost the connection
+                probes[m] = nil
+                down(m, wait || ["Permission denied", "Host key verification failed"].contains { probe.err.contains($0) } ? Fleet.login : "offline")
+            }
+        }
+        probes[m] = probe
+        do { try p.run() } catch { probes[m] = nil; down(m, "offline") }
+    }
+
+    private func down(_ m: String, _ why: String) {
+        retry[m] = Date() + 30
+        set(m, .down(why))
+    }
+
+    private func set(_ m: String, _ load: Load) {
+        guard loads[m] != load else { return }
+        loads[m] = load
+        for v in TermView.all { v.needsDisplay = true }
+    }
+
+    /// Prints "cpu gpu mem" in percent every 5 s (gpu -1 when there's none to read), from what any user can read: on macOS
+    /// iostat, ioreg (the GPU's utilization) and vm_stat (Activity Monitor's Memory Used); on Linux /proc and nvidia-smi.
+    private static let script = #"""
+    exec 2>/dev/null
+    gpu() { case $1 in '' | *[!0-9]*) echo -1 ;; *) echo "$1" ;; esac; }
+    case $(uname) in
+    Darwin)
+      t=$(sysctl -n hw.memsize) n=0
+      iostat -n0 -w5 | while read -r us sy id rest; do
+        case $id in '' | *[!0-9]*) continue ;; esac  # its headers
+        n=$((n + 1)); [ $n = 1 ] && continue  # the average since boot
+        g=$(ioreg -r -d1 -w0 -c IOAccelerator | sed -n 's/.*"Device Utilization %"=\([0-9]*\).*/\1/p' | head -1)
+        m=$(vm_stat | awk -v t="$t" '/page size of/ {p = $8} /^Anonymous pages/ {a = $3} /purgeable:/ {u = $3} /wired down/ {w = $4}
+          /occupied by compressor/ {c = $5} END {print int((a - u + w + c) * p * 100 / t)}')
+        echo "$((100 - id)) $(gpu "$g") $m"
+      done ;;
+    Linux)
+      T=0 I=0 s=1
+      while :; do
+        read -r x u n y i w q r st x < /proc/stat
+        t=$((u + n + y + i + w + q + r + st)) i=$((i + w))
+        if [ $T -gt 0 ] && [ $t -gt $T ]; then
+          g=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | sort -n | tail -1)
+          m=$(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {print int(100 - 100 * a / t)}' /proc/meminfo)
+          echo "$((100 - 100 * (i - I) / (t - T))) $(gpu "$g") $m"
+        fi
+        T=$t I=$i
+        sleep $s; s=5
+      done ;;
+    esac
+    """#
+}
+
 // MARK: - Web sharing: the shared tabs on a page for a phone on the same network, behind a password
+
+struct HTTPRequest {
+    let method: String, path: String, query: [String: String], headers: [String: String], body: Data
+
+    /// nil until the whole request is in.
+    init?(_ d: Data) {
+        guard let end = d.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let lines = String(decoding: d[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+        var h: [String: String] = [:]
+        for l in lines.dropFirst() {
+            if let i = l.firstIndex(of: ":") { h[l[..<i].lowercased()] = l[l.index(after: i)...].trimmingCharacters(in: .whitespaces) }
+        }
+        let n = max(0, Int(h["content-length"] ?? "") ?? 0)  // a negative one would make the body's range invalid, a crash
+        guard d.count - end.upperBound >= n else { return nil }
+        let first = lines[0].split(separator: " "), url = URLComponents(string: first.count > 1 ? String(first[1]) : "")
+        method = first.first.map(String.init) ?? ""; path = url?.path ?? ""; headers = h
+        query = Dictionary((url?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { a, _ in a }
+        body = Data(d[end.upperBound..<end.upperBound + n])
+    }
+}
+
+/// Reads one request from c (started on the main queue), up to limit bytes, and hands it to handle. One that sends nothing
+/// for 30 s is dropped: else anyone who reaches the port could hold connections open until the app has none left.
+func httpServe(_ c: NWConnection, limit: Int, _ handle: @escaping (HTTPRequest, NWConnection) -> Void) {
+    var data = Data(), chunks = 0
+    func next() {
+        let n = chunks
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { if chunks == n { c.cancel() } }
+        c.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { chunk, _, done, error in
+            chunks += 1
+            if let chunk { data.append(chunk) }
+            if let r = HTTPRequest(data) { handle(r, c) } else if done || error != nil || data.count > limit { c.cancel() } else { next() }
+        }
+    }
+    next()
+}
+
+func httpReply(_ c: NWConnection, _ status: String, _ type: String = "text/plain", _ body: Data = Data(), headers: String = "") {
+    let head = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\(headers)\r\n"
+    c.send(content: Data(head.utf8) + body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in c.cancel() })
+}
 
 /// While any tab is shared, serves on port 8022: the page (the shared tabs as the window's tab bar shows them, the focused pane's
 /// screen, the keys a phone's keyboard lacks), a stream of what changed on screen (server-sent events, polled 30 times a
@@ -2773,6 +2990,11 @@ final class Share {
     private let salt = UUID().uuidString
     /// The cookie the password earns, good until iTherm quits or the password changes.
     private var token: String { SHA256.hash(data: Data((salt + Prefs.sharePassword).utf8)).map { String(format: "%02x", $0) }.joined() }
+
+    /// Whether two secrets are the same, in a time that tells nothing of how much of them is.
+    private static func same(_ a: String, _ b: String) -> Bool {
+        zip(SHA256.hash(data: Data(a.utf8)), SHA256.hash(data: Data(b.utf8))).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+    }
 
     /// A page watching a tab: what it was last sent, so only rows that changed go out.
     private final class Viewer {
@@ -2834,12 +3056,12 @@ final class Share {
 
     /// GET / the page; POST /login the password, for the cookie; with it, GET /events?tab= the stream, POST /input?tab= keys.
     private func handle(_ r: HTTPRequest, _ c: NWConnection) {
-        let signedIn = r.headers["cookie"]?.split(separator: ";").contains { Hub.same($0.trimmingCharacters(in: .whitespaces), "itherm=" + token) } == true
+        let signedIn = r.headers["cookie"]?.split(separator: ";").contains { Share.same($0.trimmingCharacters(in: .whitespaces), "itherm=" + token) } == true
         let sameOrigin = r.headers["origin"].map { $0 == "http://" + (r.headers["host"] ?? "") } ?? true  // another site can't type here
         switch (r.method, r.path) {
         case ("GET", "/"): httpReply(c, "200 OK", "text/html; charset=utf-8", Data(page.utf8))
         case ("POST", "/login"):
-            if !Prefs.sharePassword.isEmpty, Hub.same(String(decoding: r.body, as: UTF8.self), Prefs.sharePassword) {
+            if !Prefs.sharePassword.isEmpty, Share.same(String(decoding: r.body, as: UTF8.self), Prefs.sharePassword) {
                 httpReply(c, "204 No Content", headers: "Set-Cookie: itherm=\(token); Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000\r\n")
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { httpReply(c, "403 Forbidden") }  // slows guessing
@@ -3047,8 +3269,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let fanCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let boldCheck = NSButton(checkboxWithTitle: "Bold text in the bright colors", target: nil, action: nil)
     private let metaCheck = NSButton(checkboxWithTitle: "Option is Meta (sends Esc + the key)", target: nil, action: nil)
-    private let hubCheck = NSButton(checkboxWithTitle: "Hub for coding agents here and in Fleet to message each other and you (Window ▸ Messages)", target: nil, action: nil)
-    private let webField = NSTextField(), webLabel = NSTextField(labelWithString: "")
     private let fanStart = NSSlider(value: 0, minValue: 50, maxValue: 90, target: nil, action: nil)
     private let fanSpeed = NSSlider(value: 0, minValue: 10, maxValue: 100, target: nil, action: nil)
     private let sizeLabel = NSTextField(labelWithString: ""), startLabel = NSTextField(labelWithString: "")
@@ -3056,6 +3276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ n: Notification) {  // closing the last window saves none: it was closed on purpose
         UserDefaults.standard.set(try? JSONEncoder().encode(TermView.all.map(\.session)), forKey: "session")
+        Fleet.shared.stop()
     }
 
     @objc func showSettings(_ sender: Any?) {
@@ -3072,16 +3293,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             syncFanCheck()
             boldCheck.state = Prefs.boldBright ? .on : .off
             metaCheck.state = Prefs.optionMeta ? .on : .off
-            hubCheck.state = Hub.enabled ? .on : .off
-            webField.stringValue = Hub.shared.webKey
-            webField.placeholderString = "Web chat key (empty: off)"
-            webField.cell?.sendsActionOnEndEditing = true
-            webField.widthAnchor.constraint(equalToConstant: 260).isActive = true
-            webLabel.isSelectable = true
             fanStart.integerValue = Prefs.fanStart; fanSpeed.integerValue = Prefs.fanSpeed
             for s in [fanStart, fanSpeed] { s.widthAnchor.constraint(equalToConstant: 180).isActive = true }
             labels()
-            for c in [fontPop, sizeStep, themePop, fanCheck, fanStart, fanSpeed, boldCheck, metaCheck, hubCheck, webField] as [NSControl] { c.target = self; c.action = #selector(changed) }
+            for c in [fontPop, sizeStep, themePop, fanCheck, fanStart, fanSpeed, boldCheck, metaCheck] as [NSControl] { c.target = self; c.action = #selector(changed) }
             let grid = NSGridView(views: [
                 [NSTextField(labelWithString: "Font:"), fontPop],
                 [NSTextField(labelWithString: "Size:"), NSStackView(views: [sizeStep, sizeLabel])],
@@ -3091,9 +3306,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 [NSTextField(labelWithString: "Fans:"), fanCheck],
                 [NSTextField(labelWithString: "Start at:"), NSStackView(views: [fanStart, startLabel])],
                 [NSTextField(labelWithString: "Up to:"), NSStackView(views: [fanSpeed, speedLabel])],
-                [NSTextField(labelWithString: "Agents:"), hubCheck],
-                [NSTextField(labelWithString: "Web chat:"), webField],
-                [NSGridCell.emptyContentView, webLabel],
             ])
             grid.column(at: 0).xPlacement = .trailing
             grid.rowAlignment = .lastBaseline
@@ -3130,14 +3342,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             d.set(fanCheck.state == .on, forKey: "fanControl")
             monitor.control(fanCheck.state == .on)
         }
-        if sender as? NSButton === hubCheck {
-            d.set(hubCheck.state == .on, forKey: "hubEnabled")
-            Hub.shared.update()
-        }
-        if sender as? NSTextField === webField, webField.stringValue != Hub.shared.webKey {
-            d.set(webField.stringValue, forKey: "hubWebKey")
-            Hub.shared.update()
-        }
         labels()
         for v in TermView.all { v.applySettings() }
     }
@@ -3152,8 +3356,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sizeLabel.stringValue = "\(Int(sizeStep.doubleValue)) pt"
         startLabel.stringValue = "\(fanStart.integerValue)°C"
         speedLabel.stringValue = "\(fanSpeed.integerValue)% by \(fanStart.integerValue + 15)°C"
-        webLabel.stringValue = webField.stringValue.isEmpty ? "Off. Whoever has the key can command your agents: make it long."
-            : "On your phone: http://\(Hub.localName):\(Hub.webPort)/ui (Fleet: /ui/fleet)"
     }
 }
 
@@ -3170,63 +3372,35 @@ func item(_ title: String, _ action: Selector, _ key: String, _ target: AnyObjec
     return i
 }
 
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--fan-helper" { fanHelper(CommandLine.arguments[2]) }
+
+for v in ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID"] { unsetenv(v) }  // don't inherit the launching terminal's identity
+setenv("TERM", "xterm-256color", 1)
+setenv("COLORTERM", "truecolor", 1)  // what makes vim, bat, delta and friends use 24-bit color
+let lang = getenv("LANG").map { String(cString: $0) } ?? ""
+if !lang.lowercased().contains("utf-8") { setenv("LANG", "en_US.UTF-8", 1) }  // a C locale, or none at all, would turn our UTF-8 into ?
+setlocale(LC_CTYPE, "en_US.UTF-8")  // so wcwidth knows about wide characters
+
+let app = NSApplication.shared
 let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.mainMenu = NSMenu()
+let machinesItem = item("Show/Hide Machines", #selector(TermView.toggleMachines), "s")
+machinesItem.keyEquivalentModifierMask = [.command, .control]
+for m in [
+    menu("iTherm", [item("Settings…", #selector(AppDelegate.showSettings), ",", delegate), .separator(),
+                  item("Hide iTherm", #selector(NSApplication.hide), "h"), item("Quit iTherm", #selector(NSApplication.terminate), "q")]),
+    menu("Shell", [item("New Tab", #selector(TermView.newTab), "t"), item("Close Tab", #selector(TermView.closeTab), "w"), .separator(),
+                   item("Split Vertically", #selector(TermView.splitVertically), "d"), item("Split Horizontally", #selector(TermView.splitHorizontally), "D")]),
+    menu("Edit", [item("Copy", #selector(TermView.copy(_:)), "c"), item("Paste", #selector(TermView.paste), "v"),
+                  item("Select All", #selector(TermView.selectAll), "a")]),
+    menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize), "m"), machinesItem, .separator(),
+                    item("Previous Tab", #selector(TermView.prevTab), "{"), item("Next Tab", #selector(TermView.nextTab), "}")]),
+] { app.mainMenu!.addItem(m) }
+
 let monitor = Monitor()
-
-@main enum Main {
-    static func main() {
-        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--fan-helper" { fanHelper(CommandLine.arguments[2]) }
-
-        for v in ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID"] { unsetenv(v) }  // don't inherit the launching terminal's identity
-        setenv("TERM", "xterm-256color", 1)
-        setenv("COLORTERM", "truecolor", 1)  // what makes vim, bat, delta and friends use 24-bit color
-        let lang = getenv("LANG").map { String(cString: $0) } ?? ""
-        if !lang.lowercased().contains("utf-8") { setenv("LANG", "en_US.UTF-8", 1) }  // a C locale, or none at all, would turn our UTF-8 into ?
-        setlocale(LC_CTYPE, "en_US.UTF-8")  // so wcwidth knows about wide characters
-
-        let app = NSApplication.shared
-        app.delegate = delegate
-        app.setActivationPolicy(.regular)
-        app.mainMenu = NSMenu()
-        let machinesItem = item("Show/Hide Machines", #selector(TermView.toggleMachines), "s")
-        machinesItem.keyEquivalentModifierMask = [.command, .control]
-        let agentsItem = item("Messages", #selector(Fleet.showMessages), "a", Fleet.shared)
-        agentsItem.keyEquivalentModifierMask = [.command, .control]
-        let fleetItem = item("Fleet", #selector(Fleet.showWindow), "f", Fleet.shared)
-        fleetItem.keyEquivalentModifierMask = [.command, .control]
-        for m in [
-            menu("iTherm", [item("Settings…", #selector(AppDelegate.showSettings), ",", delegate), .separator(),
-                          item("Hide iTherm", #selector(NSApplication.hide), "h"), item("Quit iTherm", #selector(NSApplication.terminate), "q")]),
-            menu("Shell", [item("New Tab", #selector(TermView.newTab), "t"), item("Close Tab", #selector(TermView.closeTab), "w"), .separator(),
-                           item("Split Vertically", #selector(TermView.splitVertically), "d"), item("Split Horizontally", #selector(TermView.splitHorizontally), "D")]),
-            menu("Edit", [item("Copy", #selector(TermView.copy(_:)), "c"), item("Paste", #selector(TermView.paste), "v"),
-                          item("Select All", #selector(TermView.selectAll), "a")]),
-            menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize), "m"), machinesItem, fleetItem, agentsItem, .separator(),
-                            item("Previous Tab", #selector(TermView.prevTab), "{"), item("Next Tab", #selector(TermView.nextTab), "}")]),
-        ] { app.mainMenu!.addItem(m) }
-
-        _ = monitor
-        TermView.restore()
-        Hub.shared.openTab = { host in
-            let v = TermView.all.first ?? TermView.open()
-            v.show(host)
-            v.window?.makeKeyAndOrderFront(nil)
-        }
-        Fleet.shared.openTab = Hub.shared.openTab
-        Fleet.shared.runInTab = { command, dest in
-            let v = TermView.all.first ?? TermView.open()
-            v.run(command, on: dest)
-            v.window?.makeKeyAndOrderFront(nil)
-        }
-        Hub.shared.machines = { [Fleet.here] + Fleet.shared.machines.map(\.name) }
-        Hub.shared.call = { m, tool, args, done in Fleet.shared.call(m, tool, args, done: done) }
-        Hub.shared.terminal = { tag in  // the latest to say it: an agent that left a tab may have joined again in another
-            TermView.all.flatMap(\.allTabs).flatMap(\.layout.terms).filter { $0.agent == tag }.max { $0.agentSince < $1.agentSince }
-        }
-        Hub.shared.fleetPage = Fleet.page
-        Hub.shared.fleetJSON = { Fleet.shared.watchedFromWeb(); return Fleet.shared.json() }
-        Hub.shared.update()
-        app.activate(ignoringOtherApps: true)
-        app.run()
-    }
-}
+TermView.restore()
+Fleet.shared.update()
+app.activate(ignoringOtherApps: true)
+app.run()

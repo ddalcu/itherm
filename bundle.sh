@@ -1,6 +1,5 @@
 #!/bin/sh
-# Builds build/iTherm.app from itherm.swift, hub.swift and fleet.swift (install: cp -R build/iTherm.app /Applications).
-# RTOOL=<dir> is the rtool checkout (default ../rtool) built for each platform into Contents/Resources/rtool, for Fleet; needs zig.
+# Builds build/iTherm.app from itherm.swift (install: cp -R build/iTherm.app /Applications).
 # VERSION=26.10.1 sets the version; SIGN_IDENTITY="Developer ID Application: ..." signs for release (default: ad-hoc).
 set -e
 cd "$(dirname "$0")"
@@ -10,20 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$tmp/AppIcon.iconset"
-swiftc -O itherm.swift hub.swift fleet.swift -o "$app/Contents/MacOS/itherm"
-
-# rtool for every machine Fleet can install it on: rtool/<os>-<arch>/rtool
-rtool=${RTOOL:-../rtool}
-if [ -f "$rtool/build.zig" ]; then
-    for t in aarch64-macos:macos-arm64 x86_64-macos:macos-x86_64 x86_64-linux-musl:linux-x86_64 aarch64-linux-musl:linux-aarch64; do
-        (cd "$rtool" && zig build -Dtarget="${t%%:*}" --prefix "$tmp/rtool-${t#*:}")
-        mkdir -p "$app/Contents/Resources/rtool/${t#*:}"
-        cp "$tmp/rtool-${t#*:}/bin/rtool" "$app/Contents/Resources/rtool/${t#*:}/rtool"
-    done
-    for b in "$app"/Contents/Resources/rtool/macos-*/rtool; do codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$b"; done
-else
-    echo "warning: no rtool at $rtool: Fleet will have nothing to install" >&2
-fi
+swiftc -O itherm.swift -o "$app/Contents/MacOS/itherm"
 
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
