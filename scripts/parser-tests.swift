@@ -9,7 +9,7 @@
 import AppKit
 
 extension Term {
-    func feed(_ s: String) { for b in Array(s.utf8) { byte(b) } }
+    func feed(_ s: String) { unsaved = true; for b in Array(s.utf8) { byte(b) } }
     func frameEnds() -> Bool { frameEnd() }
     var penCopy: Cell { pen }
     var cellAt: Cell { g[cy][max(0, cx - 1)] }  // the cell just written
@@ -122,6 +122,16 @@ check("4h inserts, 4l overwrites again", String(t.g[t.cy].prefix(4).map { Charac
 // and the plain path still works
 penReset(); t.feed("ab\rr"); check("carriage return", "\(t.cy),\(t.cx)", "4,1")
 t.feed("😀"); check("an emoji takes two cells", t.cx, 3)
+
+// text(), what a restored terminal prints: the same lines, scrollback included, in the same styles
+let was = Term(cols: 20, rows: 5)
+was.feed("\(E)[1;31mred\(E)[0m plain \(E)[4:3;38;2;1;2;3;48;5;200mcurly\(E)[0m\r\n  😀 é\r\n\r\n")
+for i in 0..<8 { was.feed("line \(i)\r\n") }
+was.feed("\(E)[2;3;7;9mall\(E)[0m twenty cells wide")
+let now = Term(cols: 20, rows: 5, text: was.text()), lines = was.history + was.g
+check("restored lines, and where the cells differ", (0..<lines.count).filter { now.absLine($0) != lines[$0] }, [Int]())
+check("restored: what comes after starts plain, on its own line", now.penCopy == Cell() && now.cx == 0, true)
+let before = was.text(); was.feed("\(E)[?1049hfull screen"); was.feed("\r\n"); check("a full-screen program's screen is left out", was.text(), before)
 
 print(failed == 0 ? "\nall good" : "\n\(failed) FAILED")
 exit(Int32(min(failed, 200)))

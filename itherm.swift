@@ -126,6 +126,9 @@ enum Prefs {  // persisted in UserDefaults
     static var fleetFolded: Bool { UserDefaults.standard.bool(forKey: "fleetFolded") }  // the sidebar's Fleet list hidden under its header
 }
 
+/// A machine ([user@]host[:port], or a Host from ~/.ssh/config) as ssh's arguments: it takes a port only in its URI form.
+func sshTarget(_ m: String) -> [String] { m.contains(":") ? ["ssh://" + m] : m.split(separator: " ").map(String.init) }
+
 /// The hosts named in ~/.ssh/config, not its patterns.
 func sshHosts() -> [String] {
     let config = (try? String(contentsOfFile: NSHomeDirectory() + "/.ssh/config", encoding: .utf8)) ?? ""
@@ -213,6 +216,15 @@ final class Term {
     private var osc: [UInt8] = []
     private var u8need = 0, u8cp: UInt32 = 0, lastCh: UInt32 = 32
 
+    let ssh: String  // the machine it's on, "" for this Mac
+    var tmux: String  // the tmux session it's attached to, "" for none, as last known (TermView.ask)
+    var remoteDir: String?  // an ssh pane: its shell's folder there, also as last known
+    private var remotePid: pid_t?  // and that shell's pid, which it reports as it starts (OSC 7717)
+    var shell: pid_t? { ssh.isEmpty ? pid : remotePid }  // where it runs
+    var foreground: pid_t { tcgetpgrp(fd) }  // the process the keyboard goes to, on this Mac
+    private(set) var unsaved = true  // printed since text() was last made
+    private var savedText = ""
+
     private let fd: Int32, pid: pid_t
     private var src: DispatchSourceRead!
     private var out: [UInt8] = [], outSrc: DispatchSourceWrite?  // input the program hasn't taken yet
@@ -220,19 +232,24 @@ final class Term {
 
     /// A login shell in cwd (nil: home), or with ssh set ([user@]host[:port], or a Host from ~/.ssh/config) a shell there.
     /// The ssh connections to one machine share the first one's (ControlMaster), so later tabs open at once, without logging in again.
-    init(cols: Int, rows: Int, cwd: String? = nil, ssh: String = "") {
-        self.cols = cols; self.rows = rows; bot = rows - 1
+    /// Restored, it first shows text (see text()), and goes back to its tmux session, with the shell for when that ends.
+    init(cols: Int, rows: Int, cwd: String? = nil, ssh: String = "", tmux: String = "", text: String = "") {
+        self.cols = cols; self.rows = rows; bot = rows - 1; self.ssh = ssh; self.tmux = tmux; remoteDir = ssh.isEmpty ? nil : cwd
         g = Array(repeating: Array(repeating: Cell(), count: cols), count: rows); other = g
         let shell = String(cString: getenv("SHELL") ?? getpwuid(getuid())?.pointee.pw_shell ?? strdup("/bin/zsh"))
         title = ssh.isEmpty ? (shell as NSString).lastPathComponent : ssh
+        // reports the pid, which the login shell takes over in the end, and starts in folder $1, if it's still there, and tmux session $2
+        let login = #"printf "\033]7717;%s\007" $$; cd "$1" 2>/dev/null; "#
+            + #"[ -n "$2" ] && (PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; exec tmux attach -t "=$2"); exec "$SHELL" -l"#
+        func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
         // ssh failing to connect, or losing the connection, exits 255: its message stays up until Return
-        let args = ssh.isEmpty ? ["-" + title]  // "-zsh" = login shell
-            : ["sh", "-c", "ssh -o ControlMaster=auto -o ControlPath='~/.ssh/itherm-%C' -o ControlPersist=60 \"$@\"; "
+        let args = ssh.isEmpty ? tmux.isEmpty ? ["-" + title] : ["sh", "-c", login, "sh", cwd ?? "", tmux]  // "-zsh" = login shell
+            : ["sh", "-c", "ssh -t -o ControlMaster=auto -o ControlPath='~/.ssh/itherm-%C' -o ControlPersist=60 \"$@\"; "
                 + "[ $? = 255 ] && printf '\\r\\n[connection closed: press Return] ' && read _", "sh"]
-                + (ssh.contains(":") ? ["ssh://" + ssh] : ssh.split(separator: " ").map(String.init))  // ssh takes a port only in its URI form
+                + sshTarget(ssh) + ["exec sh -c \(quoted(login)) sh \(quoted(cwd ?? "")) \(quoted(tmux))"]
         // everything the child needs is prepared before fork; it only chdirs and execs
-        let path = strdup(ssh.isEmpty ? shell : "/bin/sh"), argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
-        let dir = strdup(cwd ?? ProcessInfo.processInfo.environment["HOME"] ?? "/")
+        let path = strdup(ssh.isEmpty && tmux.isEmpty ? shell : "/bin/sh"), argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
+        let dir = strdup((ssh.isEmpty ? cwd : nil) ?? ProcessInfo.processInfo.environment["HOME"] ?? "/")
         var ws = winsize(ws_row: UInt16(rows), ws_col: UInt16(cols), ws_xpixel: 0, ws_ypixel: 0)
         var master: Int32 = -1
         let p = forkpty(&master, nil, nil, &ws)
@@ -252,10 +269,45 @@ final class Term {
         let reaper = DispatchSource.makeProcessSource(identifier: p, eventMask: .exit, queue: .main)
         reaper.setEventHandler { waitpid(p, nil, 0); reaper.cancel() }
         reaper.resume()
+        if !text.isEmpty { for b in "\(text)\u{1b}[2m[Restored \(Date().formatted(date: .abbreviated, time: .shortened))]\u{1b}[0m\r\n".utf8 { byte(b) } }
     }
 
-    /// The shell's current directory, for new tabs to start in.
+    /// The last 2,000 lines and the screen (the shell's, under a full-screen program), as output that prints them again, colors
+    /// and all. Made anew only if something was printed since the last time.
+    func text() -> String {
+        guard unsaved else { return savedText }
+        unsaved = false
+        let plain = Cell(), lines = Array(history.suffix(2_000)) + (alt ? other : g)
+        func used(_ row: [Cell]) -> ArraySlice<Cell> { row[..<(row.lastIndex { $0 != plain }.map { $0 + 1 } ?? 0)] }
+        var out: [UInt8] = []
+        for row in lines[..<(lines.lastIndex { !used($0).isEmpty }.map { $0 + 1 } ?? 0)] {
+            var pen = plain
+            for cell in used(row) where cell.ch != 0 {  // 0: the right half of the wide character before it
+                var style = cell
+                style.ch = plain.ch
+                if style != pen { pen = style; out += sgr(pen).utf8 }
+                if cell.ch < 0x80 { out.append(UInt8(cell.ch)) } else if let c = Unicode.Scalar(cell.ch) { out += Array(String(c).utf8) }
+            }
+            if pen != plain { out += "\u{1b}[0m".utf8 }
+            out += [0x0D, 0x0A]
+        }
+        savedText = String(decoding: out, as: UTF8.self)
+        return savedText
+    }
+
+    /// The escape sequence that sets the pen to c's style.
+    private func sgr(_ c: Cell) -> String {
+        var p = "0"
+        for (on, code) in [(c.bold, "1"), (c.faint, "2"), (c.italic, "3"), (c.inverse, "7"), (c.strike, "9"), (c.ul > 0, "4:\(c.ul)")] where on { p += ";" + code }
+        for (v, code) in [(c.fg, 38), (c.bg, 48)] where v != defFG && v != defBG {
+            p += v & indexed != 0 ? ";\(code);5;\(v & 255)" : ";\(code);2;\(v >> 16 & 255);\(v >> 8 & 255);\(v & 255)"
+        }
+        return "\u{1b}[\(p)m"
+    }
+
+    /// The shell's current directory, for new tabs to start in and the next launch to reopen.
     var cwd: String? {
+        guard ssh.isEmpty else { return remoteDir }
         var info = proc_vnodepathinfo()
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, Int32(MemoryLayout.size(ofValue: info))) > 0 else { return nil }
         return withUnsafeBytes(of: info.pvi_cdir.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
@@ -322,6 +374,7 @@ final class Term {
         let n = read(fd, &buf, buf.count)
         if n < 0 && (errno == EAGAIN || errno == EINTR) { return }
         if n <= 0 { onExit(self); return }
+        unsaved = true
         if CACurrentMediaTime() - poked > 0.5 { active = CACurrentMediaTime() }  // on its own: not echoing input, nor redrawing after a resize or focus change
         for i in 0..<n { byte(buf[i]) }
         if frameEnd() { syncHeld = 0; onChange(self) }
@@ -550,6 +603,7 @@ final class Term {
         case 104: pal = Array(repeating: nil, count: 16)
         case 110: dfg = nil
         case 111: dbg = nil
+        case 7717: if !ssh.isEmpty, remotePid == nil { remotePid = pid_t(arg) }  // our own (init): the first is the login shell's
         case 52:  // 52 ; buffers ; base64: how a program reached over ssh fills the clipboard
             let p = arg.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
             if p.count == 2, let d = Data(base64Encoded: String(p[1]), options: [.ignoreUnknownCharacters]),
@@ -1029,24 +1083,26 @@ indirect enum Layout {
     }
 }
 
-/// A layout as saved across launches: each pane's folder in place of its terminal.
+/// A layout as saved across launches: in place of each pane's terminal, its folder and what else it takes to bring it back.
 indirect enum Saved: Codable {
-    case leaf(String?)
+    case leaf(String?, tmux: String? = nil, text: String? = nil, cols: Int? = nil, rows: Int? = nil)  // older versions saved only the folder
     case split(Saved, Saved, columns: Bool, ratio: CGFloat)
 }
 
 extension Layout {
     var saved: Saved {
         switch self {
-        case .leaf(let t): .leaf(t.cwd)
+        case .leaf(let t): .leaf(t.cwd, tmux: t.tmux, text: t.text(), cols: t.cols, rows: t.rows)
         case .split(let a, let b, let c, let r): .split(a.saved, b.saved, columns: c, ratio: r)
         }
     }
 
-    /// Fresh shells on machine in the saved folders (drawing fits them to their panes).
+    /// Fresh shells on machine in the saved folders, below the saved text, at their old size so that it fits (drawing fits them
+    /// to their panes).
     init(_ s: Saved, on machine: String) {
         switch s {
-        case .leaf(let dir): self = .leaf(Term(cols: 80, rows: 24, cwd: dir, ssh: machine))
+        case .leaf(let dir, let tmux, let text, let cols, let rows):
+            self = .leaf(Term(cols: cols ?? 80, rows: rows ?? 24, cwd: dir, ssh: machine, tmux: tmux ?? "", text: text ?? ""))
         case .split(let a, let b, let c, let r): self = .split(Layout(a, on: machine), Layout(b, on: machine), columns: c, ratio: r)
         }
     }
@@ -1091,7 +1147,7 @@ struct Space {
     }
 }
 
-/// A window as saved when iTherm quits, reopened on the next launch with fresh shells in the same folders.
+/// A window as saved for the next launch (TermView.save).
 struct Session: Codable {
     struct Space: Codable { var tabs: [Saved], active: Int }
     var frame: String, machine: String, spaces: [String: Space]
@@ -1239,15 +1295,82 @@ final class TermView: NSView, NSWindowDelegate {
         return v
     }
 
+    private typealias Ask = (process: Process, output: Pipe, terms: [Term])
+
+    /// Asks what only a pane's machine knows: the folder an ssh pane's shell is in, over the connection the machine's tabs share,
+    /// and the tmux session a pane is attached to. The group is done when every machine has answered.
+    private static func ask(_ terms: [Term]) -> (DispatchGroup, [Ask]) {
+        let group = DispatchGroup()
+        for t in terms where t.ssh.isEmpty { t.tmux = "" }
+        let asks = Dictionary(grouping: terms, by: \.ssh).compactMap { m, all -> Ask? in
+            // on this Mac only those showing tmux, itself or under the sh that restored it
+            let terms = all.filter { m.isEmpty ? ["tmux", "sh"].contains(procName($0.foreground)) : $0.shell != nil }
+            guard !terms.isEmpty else { return nil }
+            let folder = m.isEmpty ? "" : "$(readlink /proc/$p/cwd || lsof -a -p $p -d cwd -Fn | sed -n s/^n//p)"
+            // a shell that's gone has no tty and gets no answer: its pane keeps what was last known
+            let script = ##"PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; c=$(tmux list-clients -F "#{client_tty} #{session_name}"); "##
+                + #"for p; do t=$(ps -o tty= -p $p | tr -d " "); [ -n "$t" ] && "#
+                + #"printf "%s\t%s\t%s\n" $p "$(echo "$c" | sed -n "s|^/dev/$t ||p")" "\#(folder)"; done"#
+            let pids = terms.map { "\($0.shell!)" }, p = Process(), output = Pipe()
+            p.executableURL = URL(fileURLWithPath: m.isEmpty ? "/bin/sh" : "/usr/bin/ssh")
+            p.arguments = m.isEmpty ? ["-c", script, "sh"] + pids
+                : ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", "-o", "ControlMaster=no", "-o", "ControlPath=~/.ssh/itherm-%C"]
+                + sshTarget(m) + ["exec sh -c '\(script)' sh " + pids.joined(separator: " ")]
+            p.standardInput = FileHandle.nullDevice; p.standardOutput = output; p.standardError = FileHandle.nullDevice
+            p.terminationHandler = { _ in group.leave() }
+            group.enter()
+            do { try p.run() } catch { group.leave(); return nil }
+            return (p, output, terms)
+        }
+        return (group, asks)
+    }
+
+    private static func hear(_ asks: [Ask]) {
+        for a in asks {
+            guard !a.process.isRunning else { a.process.terminate(); continue }
+            for line in String(decoding: a.output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n") {
+                let w = line.split(separator: "\t", omittingEmptySubsequences: false)  // pid, tmux session, folder
+                guard w.count == 3, let t = a.terms.first(where: { $0.shell == pid_t(w[0]) }) else { continue }
+                t.tmux = String(w[1])
+                if w[2].hasPrefix("/") { t.remoteDir = String(w[2]) }
+            }
+        }
+    }
+
+    private static let sessionFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("\(Bundle.main.bundleIdentifier ?? "itherm")/session.json")
+    private static let writer = DispatchQueue(label: "session", qos: .utility)
+    private static var written = Data(), ticks = 0  // written: only for the writer
+
+    /// Saves the windows for the next launch: every 30 s, so that a crash costs little, and on quitting, which waits for it. The
+    /// machines get 2 s to answer.
+    static func save(quitting: Bool = false) {
+        let terms = all.flatMap(\.allTabs).flatMap(\.layout.terms), (group, asks) = ask(quitting ? terms : terms.filter(\.unsaved))
+        func finish() {
+            hear(asks)
+            let sessions = all.map(\.session)
+            writer.async {
+                let e = JSONEncoder()
+                e.outputFormatting = .sortedKeys  // the same windows, the same bytes
+                guard let d = try? e.encode(sessions), d != written else { return }
+                try? FileManager.default.createDirectory(at: sessionFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if (try? d.write(to: sessionFile, options: .atomic)) != nil { written = d }
+            }
+        }
+        if quitting { _ = group.wait(timeout: .now() + 2); finish(); writer.sync {} }
+        else { DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish) }
+    }
+
     /// This window, to reopen on the next launch.
     var session: Session {
         Session(frame: window.map { NSStringFromRect($0.frame) } ?? "", machine: machine,
                 spaces: spaces.mapValues { .init(tabs: $0.tabs.map(\.layout.saved), active: $0.active) })
     }
 
-    /// Reopens the windows open when iTherm last quit, or a new one.
+    /// Reopens the windows last saved, or a new one.
     static func restore() {
-        let saved = UserDefaults.standard.data(forKey: "session").flatMap { try? JSONDecoder().decode([Session].self, from: $0) } ?? []
+        let data = (try? Data(contentsOf: sessionFile)) ?? UserDefaults.standard.data(forKey: "session")  // where older versions kept it
+        let saved = data.flatMap { try? JSONDecoder().decode([Session].self, from: $0) } ?? []
         if saved.isEmpty { open() }
         for s in saved {
             let v = open(s.spaces.flatMap { m, space in space.tabs.map { Tab(Layout($0, on: m), m) } })
@@ -1267,6 +1390,8 @@ final class TermView: NSView, NSWindowDelegate {
             v.needsDisplay = true
         }
         badge()
+        ticks += 1
+        if ticks % 15 == 0 { save() }
     }
 
     /// The Dock icon counts the tabs that finished or rang for you out of sight.
@@ -2863,8 +2988,7 @@ final class Fleet {
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = ["-c", (wait ? "/usr/bin/ssh -O check \"$@\" </dev/null >/dev/null 2>&1 && " : "") + "exec /usr/bin/ssh \"$@\" 'sh -s'", "sh",
                        "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10",
-                       "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/itherm-%C", "-o", "ControlPersist=60",
-                       m.contains(":") ? "ssh://" + m : m]  // ssh takes a port only in its URI form
+                       "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/itherm-%C", "-o", "ControlPersist=60"] + sshTarget(m)
         p.standardInput = input; p.standardOutput = output; p.standardError = errors
         input.fileHandleForWriting.write(Data(Fleet.script.utf8))  // waits in the pipe for sh, so a failed ssh can't SIGPIPE us
         try? input.fileHandleForWriting.close()
@@ -3278,7 +3402,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let speedLabel = NSTextField(labelWithString: "")
 
     func applicationWillTerminate(_ n: Notification) {  // closing the last window saves none: it was closed on purpose
-        UserDefaults.standard.set(try? JSONEncoder().encode(TermView.all.map(\.session)), forKey: "session")
+        TermView.save(quitting: true)
         Fleet.shared.stop()
     }
 

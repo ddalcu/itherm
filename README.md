@@ -79,7 +79,11 @@ Each tab, and each machine in the sidebar, has a dot:
 
 Green and yellow stay until you look at the tab. The Dock icon counts them, and when iTherm is in the background a yellow one also bounces the Dock icon and shows the notification's text. Claude Code and Codex can send these when they finish or need permission: in Claude Code set the notification channel (in `/config`) to the terminal bell or to iTerm2's.
 
-Quitting iTherm saves its windows, tabs, splits and each pane's folder; the next launch reopens them with fresh shells, and ssh tabs reconnect. Closing the last window yourself saves nothing.
+## Picking up where you left off
+
+iTherm saves its windows, tabs and splits when you quit, and every 30 seconds in case it or the Mac crashes. The next launch reopens them: each pane shows its old text (the last 2,000 lines and the screen, in color) above a fresh shell in the folder it was in, and ssh tabs reconnect to theirs. A pane that was attached to a tmux session, here or over ssh, attaches to it again. Other programs aren't restarted, and a full-screen one's screen isn't kept. Closing the last window yourself saves nothing.
+
+The text is kept unencrypted in `~/Library/Application Support/com.dalcu.itherm/session.json`; `clear` takes a pane's out of the next save.
 
 ## Sharing a tab on the web
 
